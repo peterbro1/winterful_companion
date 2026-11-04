@@ -1,0 +1,56 @@
+# M5 Dial dog companion
+
+A pixel-art dog that lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) and
+doubles as a desk controller for Windows: volume and mic knob, media keys, app launcher, a clock
+with weather, a friend pager, and a pet that reminds you to stand up and drink water.
+
+| Folder | What it is |
+|---|---|
+| [`M5DialStarter/`](M5DialStarter) | The Dial firmware (Arduino, ESP32-S3) |
+| [`ESP32Companion/`](ESP32Companion) | The Windows tray app the Dial talks to over USB ([protocol](ESP32Companion/docs/PROTOCOL.md)) |
+| [`PagerServer/`](PagerServer) | The tiny relay that passes "wanna play?" pages between friends' Dials |
+| [`DogPixel/`](DogPixel) | The dog art and the script that turns it into animation frames |
+| [`web/`](web) | The browser installer for first-time flashing |
+
+## For friends: getting one running
+
+1. Open the web installer (this repository's GitHub Pages site) in Chrome or Edge, plug in the
+   Dial and press **Install**.
+2. Download `ESP32Companion.exe` from the latest release and run it. It lives in the system tray.
+3. Right-click the tray icon → **Settings** to add your Wi-Fi, city (for weather), the pager server
+   and group code, Steam friends, and your Launch-menu shortcuts.
+
+After that both the app and the Dial keep themselves up to date from the releases here.
+
+## The Dial
+
+Swipe left or right to switch menus; turn the knob and press it to use one.
+
+| Menu | Knob | Press |
+|---|---|---|
+| Clock | — | — (time and weather; works with the PC off) |
+| Volume | PC volume | mute |
+| Mic | mic level | mute the mic ("MIC OFF" shows in every menu) |
+| Media | next / previous track | play / pause |
+| Launch | pick a shortcut | open it |
+| Friends | who's online, game servers | page your group "wanna play?" |
+| Dog | change pose | bark |
+
+Hold the button to open the app's Settings; tap the screen to pet the dog. With the app closed,
+Volume and Media control any device the Dial is paired with over Bluetooth ("M5 Dial"). Tap an NFC
+tag on the Dial to open whatever you've assigned to it in Settings.
+
+## Releasing
+
+Bump `FW_VERSION` in `M5DialStarter/M5DialStarter.ino` and `<Version>` in
+`ESP32Companion/ESP32Companion.csproj` to the same number, commit, and push a tag `vX.Y.Z`. The
+[release workflow](.github/workflows/release.yml) builds both, publishes the release, and updates
+the web installer. Auto-update and the web installer need the repository to be public, and
+GitHub Pages set to deploy from GitHub Actions.
+
+## Building locally
+
+- Firmware: Arduino IDE or `arduino-cli` with the esp32 core 3.3.12 and the M5Dial library, board
+  `esp32:esp32:m5stack_dial` with **Flash Size 8MB** and **Partition Scheme "8M with spiffs"**
+  (two app slots, needed for updates).
+- App: .NET 8 SDK, `dotnet publish ESP32Companion -c Release -o publish`.

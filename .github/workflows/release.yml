@@ -1,0 +1,138 @@
+# Push a tag like v1.4.1 to build and publish a release:
+#   * firmware.bin (+ .md5) and manifest.json — the Dial updates itself from these over Wi-Fi,
+#     and the companion app pushes firmware.bin over USB;
+#   * ESP32Companion.exe (+ .sha256) — the app replaces itself with it;
+#   * the web installer on GitHub Pages (first-time flashing from Chrome / Edge).
+# The tag must match FW_VERSION in M5DialStarter.ino and <Version> in ESP32Companion.csproj.
+# Auto-update needs the repository to be public (devices can't sign in to GitHub).
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  FQBN: esp32:esp32:m5stack_dial:PartitionScheme=default_8MB,FlashSize=8M
+  ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the versions match the tag
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "#define FW_VERSION \"$v\"" M5DialStarter/M5DialStarter.ino || { echo "FW_VERSION is not $v"; exit 1; }
+          grep -q "<Version>$v</Version>" ESP32Companion/ESP32Companion.csproj || { echo "app <Version> is not $v"; exit 1; }
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install the ESP32 core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP32_INDEX"
+          arduino-cli core install esp32:esp32@3.3.12 --additional-urls "$ESP32_INDEX"
+          arduino-cli lib install --no-deps M5Dial@1.0.3 M5Unified@0.2.28 M5GFX@0.2.35
+
+      - name: Build
+        run: arduino-cli compile --fqbn "$FQBN" --build-path build M5DialStarter
+
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir out
+          cp build/M5DialStarter.ino.bin out/firmware.bin
+          cp build/M5DialStarter.ino.bootloader.bin out/bootloader.bin
+          cp build/M5DialStarter.ino.partitions.bin out/partitions.bin
+          cp build/boot_app0.bin out/boot_app0.bin
+          md5sum out/firmware.bin | cut -d' ' -f1 > out/firmware.bin.md5
+          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/firmware.bin"}\n' \
+            "$v" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" > out/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: out
+
+  app:
+    needs: firmware
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: fw
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Embed the firmware and publish the exe
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p ESP32Companion/firmware/m5dial
+          cp fw/firmware.bin ESP32Companion/firmware/m5dial/M5DialStarter.ino.bin
+          printf '%s' "$v" > ESP32Companion/firmware/m5dial/version.txt
+          dotnet publish ESP32Companion/ESP32Companion.csproj -c Release -o out -p:UpdateRepo="$GITHUB_REPOSITORY"
+          sha256sum out/ESP32Companion.exe | cut -d' ' -f1 > out/ESP32Companion.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: |
+            out/ESP32Companion.exe
+            out/ESP32Companion.exe.sha256
+
+  release:
+    needs: [firmware, app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes \
+            dl/app/ESP32Companion.exe dl/app/ESP32Companion.exe.sha256 \
+            dl/firmware/firmware.bin dl/firmware/firmware.bin.md5 dl/firmware/manifest.json
+
+  web-installer:
+    needs: firmware
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: fw
+
+      - name: Assemble the site
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir site
+          cp web/index.html site/
+          cp fw/bootloader.bin fw/partitions.bin fw/boot_app0.bin fw/firmware.bin site/
+          sed "s/__VERSION__/$v/" web/manifest.json > site/manifest.json
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

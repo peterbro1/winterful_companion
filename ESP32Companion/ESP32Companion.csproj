@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- The 10.0.19041.0 target gives us the Windows Runtime projections
+         (GlobalSystemMediaTransportControls for now-playing media) alongside WinForms. -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>ESP32Companion</AssemblyName>
+    <RootNamespace>ESP32Companion</RootNamespace>
+    <Version>1.4.0</Version>
+    <Company>ESP32 Companion</Company>
+    <Product>ESP32-S3 Rotary Companion</Product>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- Self-contained single-file x64 publish for a double-click user. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- LibreHardwareMonitor and COM/WMI interop break under trimming. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Debug symbols inside the exe too, so the published output is exactly one file. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ESP32-S3 enumerates as a USB CDC serial port. -->
+    <PackageReference Include="System.IO.Ports" Version="10.0.3" />
+    <!-- CPU/GPU/RAM usage + temperatures. PerformanceCounter is the built-in fallback.
+         0.9.6+: 0.9.4 extracted and loaded the WinRing0 kernel driver (as ESP32Companion.sys),
+         which has a known privilege-escalation flaw and is blocked by Microsoft Defender. -->
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <!-- WMI: map COM ports to USB VID/PID for serial auto-detect. -->
+    <PackageReference Include="System.Management" Version="10.0.2" />
+  </ItemGroup>
+
+  <!-- The Dial firmware this build ships, so the app can update the Dial over USB with no
+       download (the offline fallback for the GitHub release). Optional: the build works without. -->
+  <ItemGroup>
+    <EmbeddedResource Include="firmware/m5dial/M5DialStarter.ino.bin" LogicalName="m5dial.bin"
+                      Condition="Exists('firmware/m5dial/M5DialStarter.ino.bin')" />
+    <EmbeddedResource Include="firmware/m5dial/version.txt" LogicalName="m5dial.version"
+                      Condition="Exists('firmware/m5dial/version.txt')" />
+  </ItemGroup>
+
+  <!-- The release workflow builds with -p:UpdateRepo=owner/name so the app updates itself (and the
+       Dial) from the repository it was released from. Local builds leave it out: updates off. -->
+  <ItemGroup Condition="'$(UpdateRepo)' != ''">
+    <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
+  </ItemGroup>
+
+</Project>

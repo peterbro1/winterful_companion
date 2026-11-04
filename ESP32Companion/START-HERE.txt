@@ -1,0 +1,41 @@
+ESP32 Companion — quick start
+=============================
+
+A tray app for a round ESP32-S3 knob (M5Stack Dial or Elecrow 1.28"). It maps the
+knob/button/touch to PC actions (volume, media, opening your shortcuts) and shows your
+CPU/GPU/RAM + now-playing on the device. Windows 10/11 64-bit. No install needed.
+
+1) RUN
+   - Double-click  ESP32Companion.exe
+   - It starts in the SYSTEM TRAY (bottom-right, near the clock) — there is NO
+     taskbar window. Click the little up-arrow in the tray if you don't see it.
+   - Double-click the tray icon (or right-click > Settings) to configure.
+   - Windows SmartScreen may warn on first run (unsigned app): "More info" > "Run anyway".
+
+2) CONNECT THE KNOB
+   - Plug the board in over USB. The app auto-detects it (Espressif / CH340 / CP210x).
+   - If it isn't found: right-click tray > Settings > "Detect ports" to see which COM
+     port the board is on, then set Serial > PortName to it.
+   - NOTE: two-way communication needs the companion FIRMWARE flashed on the board.
+     Until it's flashed you may see "Connected (no handshake)" or "didn't respond" —
+     that's expected.
+
+3) USE IT (M5Stack Dial)
+   - Swipe left/right on the screen to switch menus: Clock, Volume, Mic, Media,
+     Launch, Friends, Dog.
+   - Turn the knob and press it; each menu does its own thing. Hold the button to
+     open Settings.
+   - Your Launch-menu programs are under Settings > Shortcuts.
+   - In Settings, fill in Wifi (so the clock, weather and pager work with the PC
+     off), Integrations > Weather > City, and the Pager server + group code your
+     friends use. Steam friends: Friends > SteamApiKey + SteamId.
+   - Tap an NFC tag on the Dial: it shows up under Settings > NfcTags; set what it opens.
+   - The app updates the Dial's firmware for you (tray > "Update Dial firmware").
+
+4) START WITH WINDOWS (optional)
+   - Right-click tray > "Start with Windows".
+
+Settings are saved to  %AppData%\ESP32Companion\config.json
+
+More detail: README.md  (full guide) and LIMITATIONS.md (caveats / what's untested).
+Protocol spec: docs\PROTOCOL.md

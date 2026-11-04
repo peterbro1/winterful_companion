@@ -1,0 +1,8 @@
+services:
+  dial-pager:
+    build: .
+    restart: unless-stopped
+    environment:
+      PAGER_GROUPS: ""   # your group code(s), comma-separated
+    ports:
+      - "127.0.0.1:8787:8787"   # only cloudflared on this host needs to reach it

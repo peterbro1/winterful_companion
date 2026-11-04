@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>M5 Dial installer</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root { color-scheme: light dark; --fg: #1d1d22; --bg: #f6f6f8; --muted: #5d5d68; --accent: #0a84c6; }
+    @media (prefers-color-scheme: dark) { :root { --fg: #ececf1; --bg: #16161b; --muted: #a2a2ad; --accent: #4cc2ff; } }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 38rem; margin: 0 auto; padding: 3rem 1.25rem; }
+    h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+    p.lede { color: var(--muted); margin-top: 0; }
+    ol { padding-left: 1.25rem; }
+    li { margin: .4rem 0; }
+    code { font-size: .92em; }
+    .install { margin: 2rem 0; }
+    esp-web-install-button button[slot="activate"] {
+      font: inherit; font-weight: 600; padding: .7rem 1.4rem; border: 0; border-radius: .5rem;
+      background: var(--accent); color: #fff; cursor: pointer;
+    }
+    .note { color: var(--muted); font-size: .92rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>M5 Dial dog companion</h1>
+    <p class="lede">Put the desk-pet firmware on an M5Stack Dial, straight from the browser.</p>
+
+    <ol>
+      <li>Use Chrome or Edge on a computer (Safari and Firefox can't talk to USB devices).</li>
+      <li>Plug the Dial in with a USB-C data cable.</li>
+      <li>Press <strong>Install</strong>, pick the Dial's port (USB JTAG/serial debug unit), and wait about a minute.</li>
+    </ol>
+
+    <div class="install">
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate">Install</button>
+        <span slot="unsupported">This browser can't flash devices. Open this page in Chrome or Edge.</span>
+        <span slot="not-allowed">Flashing needs a secure page (https).</span>
+      </esp-web-install-button>
+    </div>
+
+    <p>Then get the Windows companion app, <code>ESP32Companion.exe</code>, from the latest release
+      and run it. It finds the Dial on its own, and from then on keeps both itself and the Dial up to
+      date.</p>
+    <p class="note">You only need this page once. Later updates arrive through the app, or over
+      Wi-Fi when the Dial has it set up.</p>
+  </main>
+</body>
+</html>

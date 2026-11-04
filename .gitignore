@@ -1,0 +1,21 @@
+# Earlier experiments that aren't part of this project
+/RGBScanner/
+/DogLoops/
+/DogLoopPlayer/
+
+# Build output and local copies
+bin/
+obj/
+.vs/
+*.user
+/ESP32Companion/publish*/
+/ESP32Companion/dist*/
+/DogPixel/build/
+/DogPixel/preview/
+
+# The firmware image the app embeds is copied in by the release workflow
+/ESP32Companion/firmware/m5dial/
+
+# Old sketch backups
+*.ino.before-*
+.theia/
