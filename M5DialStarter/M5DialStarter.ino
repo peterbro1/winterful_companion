@@ -35,7 +35,7 @@
 #include "net.h"
 #include "blehid.h"
 
-#define FW_VERSION "1.4.0"
+#define FW_VERSION "1.4.1"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -126,6 +126,13 @@ struct Popup {
 };
 Popup popup;
 
+// Pages: one on screen waits for an answer; one nobody answered is remembered until the Dial is next
+// touched. Pages older than this (the Dial was offline when it was sent) are dropped, not shown as new.
+constexpr int PAGE_MAX_AGE_S = 600;
+char pendingPage[24] = "";
+struct MissedPages { char from[24] = ""; char when[12] = ""; int count = 0; };
+MissedPages missed;
+
 // Settings kept in flash (the network ones live in NetConfig, see net.h).
 struct DialPrefs {
   bool     petOn = true;
@@ -133,6 +140,7 @@ struct DialPrefs {
   bool     bleOn = true;
   int16_t  utcOffsetMin = 0;    // the PC's, for the clock before the weather service reports one
   uint8_t  happiness = 70;
+  int8_t   quietFrom = 23, quietTo = 7;  // no beeps or barks between these hours (-1 = off)
 };
 DialPrefs prefsData;
 NetConfig netCfg;
@@ -401,6 +409,34 @@ static bool localTime(struct tm& out) {
   return true;
 }
 
+// Quiet hours (from the app; default 11 pm to 7 am): no beeps or barks for pages and reminders.
+// The knob's own clicks still sound, since someone is using it.
+static bool quietNow() {
+  struct tm t;
+  int from = prefsData.quietFrom, to = prefsData.quietTo;
+  if (from < 0 || to < 0 || from == to || !localTime(t)) return false;
+  return from < to ? (t.tm_hour >= from && t.tm_hour < to) : (t.tm_hour >= from || t.tm_hour < to);
+}
+static void notifyTone(uint16_t freq, uint32_t ms) { if (!quietNow()) M5Dial.Speaker.tone(freq, ms); }
+
+// A page left the screen unanswered: keep who and when for the "missed" note.
+static void pageMissed() {
+  strlcpy(missed.from, pendingPage, sizeof(missed.from));
+  struct tm t;
+  if (!localTime(t)) strlcpy(missed.when, "while away", sizeof(missed.when));
+  else if (netCfg.fahrenheit) snprintf(missed.when, sizeof(missed.when), "at %d:%02d", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min);
+  else snprintf(missed.when, sizeof(missed.when), "at %02d:%02d", t.tm_hour, t.tm_min);
+  missed.count++;
+  char msg[64];
+  snprintf(msg, sizeof(msg), "pager: missed page from %s (%d missed)", pendingPage, missed.count);
+  sendLog("info", msg);
+  pendingPage[0] = 0;
+  dirty = true;
+}
+static void clearMissed() {
+  if (missed.count) { missed.count = 0; dirty = true; }
+}
+
 // ---- settings in flash ---------------------------------------------------------------------
 static void loadPrefs() {
   prefs.begin("dial", false);
@@ -426,6 +462,8 @@ static void applySettings() {
   if (jGetNum("stand", v)) p.standMin = (uint16_t)constrain((int)v, 10, 600);
   if (jGetNum("water", v)) p.waterMin = (uint16_t)constrain((int)v, 10, 600);
   jGetBool("bleOn", p.bleOn);
+  if (jGetNum("quietFrom", v)) p.quietFrom = (int8_t)constrain((int)v, -1, 23);
+  if (jGetNum("quietTo", v)) p.quietTo = (int8_t)constrain((int)v, -1, 23);
   if (memcmp(&p, &prefsData, sizeof(p)) != 0) { memcpy(&prefsData, &p, sizeof(p)); savePrefs(); }
 
   NetConfig n;
@@ -466,7 +504,7 @@ static void applyFriends() {
   char joined[24];
   if (jGetStr("joined", joined, sizeof(joined)) && joined[0]) {
     showPopup(joined, "is online", rgb(120, 230, 120), 6000);
-    M5Dial.Speaker.tone(2600, 60);
+    notifyTone(2600, 60);
   }
   dirty = true;
 }
@@ -484,8 +522,8 @@ static void petHappy(int delta) {
 static void petRaise(PetAlert a) {
   petAlert = a;
   petAlertSince = petLastNag = petLastPenalty = millis();
-  M5Dial.Speaker.tone(2200, 120);
-  react(ANIM_BARK, 2500);
+  notifyTone(2200, 120);
+  if (!quietNow()) react(ANIM_BARK, 2500);
   sendLog("info", a == ALERT_STAND ? "pet: time to stand up" : "pet: time for water");
   dirty = true;
 }
@@ -535,8 +573,8 @@ static void petTick() {
   if (!pcAlive()) { petClear(); return; }
   if (now - petLastNag > 5UL * 60 * 1000) {
     petLastNag = now;
-    M5Dial.Speaker.tone(2200, 120);
-    react(ANIM_BARK, 2000);
+    notifyTone(2200, 120);
+    if (!quietNow()) react(ANIM_BARK, 2000);
   }
   if (now - petLastPenalty > 15UL * 60 * 1000) { petLastPenalty = now; petHappy(-5); }
 }
@@ -977,6 +1015,15 @@ static OverlayState currentOverlay() {
     s.edgeCol = PILL_ALERT;
     return s;
   }
+  if (missed.count) {  // until the Dial is next touched
+    char who[24], when[24];
+    if (missed.count > 1) snprintf(who, sizeof(who), "%.9s +%d", missed.from, missed.count - 1);
+    else strlcpy(who, missed.from, sizeof(who));
+    snprintf(when, sizeof(when), "paged %s", missed.when);
+    pillValue(s, who, when, PILL_ALERT);
+    s.edgeCol = PILL_ALERT;
+    return s;
+  }
   switch (menu) {
     case MENU_CLOCK:
       pillClock(s);
@@ -1195,6 +1242,7 @@ void loop() {
   long steps = (enc - lastEnc) / 4;  // one detent = 4 counts
   if (steps != 0) {
     lastEnc += steps * 4;
+    clearMissed();
     const bool viaBt = !pcAlive() && prefsData.bleOn && bleConnected();
     // Local feedback first; the PC report never holds up the change on screen.
     switch (menu) {
@@ -1232,10 +1280,13 @@ void loop() {
   // press answers whatever is asking first: a friend's page, then a pet reminder.
   if (M5Dial.BtnA.wasPressed()) btnDownMs = millis();
   if (M5Dial.BtnA.wasReleased()) {
+    clearMissed();
     bool isLong = (millis() - btnDownMs) >= 600;
     M5Dial.Speaker.tone(3200, 20);
     if (!isLong && popupShowing() && popup.kind == POP_PAGE) {
       netSendPage("ok");
+      pendingPage[0] = 0;
+      sendLog("info", "pager: answered I'm in");
       showPopup("SENT", "you're in!", RING_GOOD, 2500);
       react(ANIM_WAG, 2500);
     } else if (!isLong && petAlert != ALERT_NONE) {
@@ -1251,6 +1302,7 @@ void loop() {
         if (menu == MENU_FRIENDS) {
           if (netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0]) {
             netSendPage("play");
+            sendLog("info", "pager: sent wanna play");
             showPopup("PAGED!", "wanna play?", RING_GOOD, 2500);
           } else showPopup("PAGER", "set up in app", PILL_DIM, 2500);
         }
@@ -1262,12 +1314,14 @@ void loop() {
   auto tp = M5Dial.Touch.getDetail();
   if (tp.wasPressed()) { tStartX = tp.x; tStartY = tp.y; }
   if (tp.wasReleased()) {
+    clearMissed();
     int dx = tp.x - tStartX, dy = tp.y - tStartY;
     if (abs(dx) > 40 || abs(dy) > 40) {
       if (abs(dx) > abs(dy)) {
         menu = (uint8_t)((menu + (dx < 0 ? 1 : MENU_COUNT - 1)) % MENU_COUNT);
         menuShowUntil = millis() + MENU_POPUP_MS;
         launchFlashUntil = 0;
+        if (popupShowing() && popup.kind == POP_PAGE) pendingPage[0] = 0;  // seen it: not "missed"
         popup.until = 0;
         M5Dial.Speaker.tone(4500, 12);
         char msg[24]; snprintf(msg, sizeof(msg), "menu: %s", MENU_NAMES[menu]);
@@ -1288,12 +1342,24 @@ void loop() {
   // Pages from friends (over Wi-Fi): pop up with a bark.
   Page page;
   if (netPopPage(page)) {
-    bool play = strcmp(page.kind, "ok") != 0;
-    showPopup(page.from, play ? "wants to play" : "is in!", RING_GOOD, play ? 30000 : 8000, play ? POP_PAGE : POP_INFO);
-    react(ANIM_BARK, 3000);
-    M5Dial.Speaker.tone(play ? 1800 : 2600, 250);
-    lastInputMs = millis();
+    char msg[80];
+    const bool stale = page.age > PAGE_MAX_AGE_S, quiet = quietNow();
+    snprintf(msg, sizeof(msg), "pager: %s from %s, %d s old%s", page.kind, page.from, page.age,
+             stale ? " (too old, ignored)" : quiet ? " (quiet hours)" : "");
+    sendLog("info", msg);
+    if (!stale) {
+      bool play = strcmp(page.kind, "ok") != 0;
+      if (play) {
+        if (pendingPage[0]) pageMissed();  // a second page replaces the first on screen
+        strlcpy(pendingPage, page.from, sizeof(pendingPage));
+      }
+      showPopup(page.from, play ? "wants to play" : "is in!", RING_GOOD, play ? 30000 : 8000, play ? POP_PAGE : POP_INFO);
+      notifyTone(play ? 1800 : 2600, 250);
+      if (!quiet) { react(ANIM_BARK, 3000); lastInputMs = millis(); }  // at night the dog sleeps through it
+    }
   }
+  // The page's 30 s on screen ran out (or something replaced it) without an answer.
+  if (pendingPage[0] && !(popupShowing() && popup.kind == POP_PAGE)) pageMissed();
 
   // Twice a second: refresh the network snapshot, report status changes, let a Wi-Fi update install
   // only when nobody is using the Dial and the PC app isn't there to update it over USB, and

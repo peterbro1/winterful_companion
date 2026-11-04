@@ -20,12 +20,18 @@ public sealed class TrayApplicationContext : ApplicationContext
     /// <param name="updated">Started by a self-update: say so once the tray icon is up.</param>
     public TrayApplicationContext(bool updated = false)
     {
+        _ = _ui.Handle;  // create the marshalling window now, on the UI thread
+
+        // A second launch of the exe sets this event: open Settings (see Program.Main).
+        var showSettings = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSettingsEvent);
+        ThreadPool.RegisterWaitForSingleObject(showSettings, (_, _) => RunOnUi(ShowConfig), null, Timeout.Infinite, executeOnlyOnce: false);
+
         _config = AppConfig.Load();
         _service = CreateService(_config);
 
         _icon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = AppIcon.Tray,
             Visible = true,
             Text = "ESP32 Companion",
         };
@@ -41,6 +47,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private CompanionService CreateService(AppConfig config)
     {
         var svc = new CompanionService(config);
+        svc.Log += AppLog.Write;
+        svc.StatusChanged += s => AppLog.Write($"[link] {s}");
+        svc.DialStatusChanged += () => AppLog.Write($"[dial] {svc.DialStatusText}");
         svc.StatusChanged += s => RunOnUi(() => { _icon.Text = Truncate($"ESP32 Companion — {s}", 63); });
         svc.Notification += (t, m) => RunOnUi(() => _icon.ShowBalloonTip(3000, t, m, ToolTipIcon.Info));
         svc.ShowConfigRequested += () => RunOnUi(ShowConfig);
@@ -111,23 +120,40 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void OnConfigSaved(AppConfig newConfig)
     {
         // Persist, then restart the service so every config-derived component picks up changes.
-        newConfig.Save();
+        try
+        {
+            newConfig.Save();
+            AppLog.Write($"Settings saved to {AppConfig.DefaultPath} (Wi-Fi {(newConfig.Wifi.Ssid.Length > 0 ? "set" : "empty")}, " +
+                         $"pager server {(newConfig.Pager.ServerUrl.Length > 0 ? newConfig.Pager.ServerUrl : "empty")})");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"Saving settings failed: {ex}");
+            MessageBox.Show($"Couldn't save the settings: {ex.Message}", "Dial Companion",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
         _config = newConfig;
 
         _service.Dispose();
         _service = CreateService(_config);
         _service.Start();
+        _icon.ShowBalloonTip(2500, "Settings saved", "The Dial gets them as soon as it's connected.", ToolTipIcon.Info);
     }
+
+    // Service events arrive on serial / timer threads. Windows must only be created and touched on
+    // the UI thread (a Settings window opened from the Dial's long press on the serial thread had no
+    // message loop and didn't respond), so everything is posted through this hidden control, whose
+    // handle is created on the UI thread in the constructor.
+    private readonly Control _ui = new();
 
     private void RunOnUi(Action action)
     {
-        var form = _configForm;
-        if (form is { IsDisposed: false, IsHandleCreated: true })
+        if (_ui.IsHandleCreated && !_ui.IsDisposed)
         {
-            try { form.BeginInvoke(action); return; } catch { }
+            try { _ui.BeginInvoke(action); return; } catch (ObjectDisposedException) { return; }
         }
-        // No window handle to marshal on; the NotifyIcon API is safe from the pool for our uses.
-        try { action(); } catch { }
+        action();
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
@@ -139,6 +165,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             try { _service.Dispose(); } catch { }
             _icon.Visible = false;
             _icon.Dispose();
+            _ui.Dispose();
         }
         base.Dispose(disposing);
     }

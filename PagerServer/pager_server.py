@@ -38,7 +38,7 @@ KINDS = {"play", "ok"}
 KEEP_PAGES = 50           # per group
 KEEP_SECONDS = 3600       # pages older than this are dropped
 MAX_WAIT = 25             # long-poll ceiling (Cloudflare closes idle requests at ~100 s)
-SEND_INTERVAL = 5         # min seconds between pages from one device
+SEND_INTERVAL = 5         # min seconds between "wanna play" pages from one device (answers aren't limited)
 REQUESTS_PER_MINUTE = 120  # per client IP
 
 lock = threading.Condition()
@@ -78,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("CF-Connecting-IP") or self.client_address[0]
 
     def reply(self, code, obj):
-        body = json.dumps(obj).encode()
+        body = json.dumps(obj, separators=(",", ":")).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -118,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         deadline = time.time() + (wait if since >= 0 else 0)
         with lock:  # waits release the lock; the reply is written after it's dropped
             prune(group, time.time())
+            if since > last_id[group]:  # the server restarted and its ids began again: resync the device
+                since, deadline = -1, 0
             while True:
                 now = time.time()
                 found = newer_pages(group, since, dev, now) if since >= 0 else []
@@ -151,9 +153,10 @@ class Handler(BaseHTTPRequestHandler):
 
         now = time.time()
         with lock:
-            too_soon = now - last_send.get(dev, 0) < SEND_INTERVAL
+            too_soon = kind == "play" and now - last_send.get(dev, 0) < SEND_INTERVAL
             if not too_soon:
-                last_send[dev] = now
+                if kind == "play":
+                    last_send[dev] = now
                 prune(group, now)
                 last_id[group] += 1
                 new_id = last_id[group]

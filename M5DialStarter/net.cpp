@@ -35,11 +35,17 @@ static int versionCmp(const char* a, const char* b) {
 // Copies the JSON string value of "key" found at or after `from` into out (ASCII; anything else
 // becomes '?'). Returns the index just past the value, or -1.
 static int jsonStr(const String& s, const char* key, int from, char* out, size_t outSize) {
-  String pat = String("\"") + key + "\":\"";
+  String pat = String("\"") + key + "\"";
   int i = s.indexOf(pat, from);
   if (i < 0) return -1;
+  i += pat.length();  // then optional spaces, ':', optional spaces, the opening quote
+  while (i < (int)s.length() && s[i] == ' ') i++;
+  if (i >= (int)s.length() || s[i] != ':') return -1;
+  i++;
+  while (i < (int)s.length() && s[i] == ' ') i++;
+  if (i >= (int)s.length() || s[i] != '"') return -1;
   size_t n = 0;
-  for (i += pat.length(); i < (int)s.length() && s[i] != '"'; i++) {
+  for (i++; i < (int)s.length() && s[i] != '"'; i++) {
     char c = s[i];
     if (c == '\\' && i + 1 < (int)s.length()) {
       c = s[++i];
@@ -87,6 +93,7 @@ const char* weatherText(int c) {
 
 // ---- requests (all on the net task) --------------------------------------------------------
 static NetworkClientSecure* tls;  // one TLS client, reused: there's only RAM for one session
+static NetworkClient plain;        // for http:// (a pager server on the home network)
 
 static int httpRequest(const String& url, const char* postBody, String& body, uint32_t timeoutMs) {
   HTTPClient http;
@@ -94,7 +101,8 @@ static int httpRequest(const String& url, const char* postBody, String& body, ui
   http.setTimeout(timeoutMs);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // GitHub release downloads redirect
   http.setUserAgent(String("M5Dial/") + fwVersion);
-  if (!http.begin(*tls, url)) return -1;
+  NetworkClient& client = url.startsWith("http://") ? plain : *tls;
+  if (!http.begin(client, url)) return -1;
   int code;
   if (postBody) {
     http.addHeader("Content-Type", "application/json");
@@ -195,6 +203,8 @@ static void pagerRound(const NetConfig& c) {
     int at = jsonStr(body, "from", i, p.from, sizeof(p.from));
     if (at < 0) break;
     if (jsonStr(body, "kind", i, p.kind, sizeof(p.kind)) < 0) break;
+    float age;
+    p.age = jsonNum(body, "age", at, age) ? (int)age : 0;  // "age" follows "from" within the same page
     i = at;
     Guard g;
     if (inboxCount == 4) { memmove(inbox, inbox + 1, sizeof(Page) * 3); inboxCount = 3; }

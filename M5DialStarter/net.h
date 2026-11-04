@@ -35,7 +35,7 @@ struct NetStatus {
   int       otaProgress = -1;         // 0-100 while installing over Wi-Fi, -1 otherwise
 };
 
-struct Page { char from[24]; char kind[8]; };  // kind: "play" (wanna play?) or "ok" (I'm in)
+struct Page { char from[24]; char kind[8]; int age; };  // kind: "play" (wanna play?) or "ok" (I'm in); age in s
 
 void netBegin(const char* fwVersion, const char* deviceId);
 void netSetConfig(const NetConfig& c);

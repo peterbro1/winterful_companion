@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json.Serialization;
 
 namespace ESP32Companion.Models;
@@ -46,6 +47,7 @@ public enum ActionType
 }
 
 /// <summary>An action plus an optional string argument.</summary>
+[TypeConverter(typeof(ExpandableObjectConverter))]
 public sealed class ActionSpec
 {
     public ActionType Type { get; set; }
@@ -63,6 +65,7 @@ public sealed class ActionSpec
 /// "media", "launch", "friends", "dog"), the binding applies only while the Dial shows that menu; a binding
 /// without a menu is the fallback for every menu that has no binding of its own for the event.
 /// </summary>
+[TypeConverter(typeof(ExpandableObjectConverter))]
 public sealed class ControlBinding
 {
     public InputEvent Event { get; set; }
@@ -76,6 +79,7 @@ public sealed class ControlBinding
 }
 
 /// <summary>A program, folder, document or URL that the Dial's Launch menu can open.</summary>
+[TypeConverter(typeof(ExpandableObjectConverter))]
 public sealed class Shortcut
 {
     /// <summary>Shown on the Dial (keep it short, ~12 characters).</summary>

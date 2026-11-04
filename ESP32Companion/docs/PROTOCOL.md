@@ -108,6 +108,7 @@ last keyboard/mouse input on the PC; drives the pet's stand-up and water reminde
   "pagerOn":true, "group":"k3x9q2ab7m4p", "name":"Sam", "pagerUrl":"https://pager.example.com",
   "petOn":true, "stand":60, "water":90,           // reminder intervals in minutes of PC activity
   "bleOn":true,                                   // Bluetooth media remote when the app isn't connected
+  "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps/barks for pages and reminders (-1 = off)
   "otaUrl":"https://.../manifest.json" }          // empty = no online update check
 ```
 
@@ -121,7 +122,10 @@ HTTPS, JSON bodies, the group code is the shared secret):
 - `POST /api/page` `{ "group":"…", "from":"Sam", "dev":"<device id>", "kind":"play"|"ok" }` → `{ "id":17 }`
 - `GET /api/poll?group=…&since=<id>&dev=<device id>` → waits up to 25 s for pages newer than
   `since` from other devices: `{ "last":18, "pages":[{ "id":18, "from":"Alex", "kind":"play", "age":2 }] }`.
-  `since=-1` returns only `last` (start from now).
+  `since=-1` returns only `last` (start from now). A `since` above `last` (the relay restarted) also resyncs.
+  The Dial drops pages older than 10 minutes, stays silent in quiet hours, and keeps an unanswered
+  page on screen as "paged at ..." until it is next touched. "play" pages are limited to one per
+  5 s per device; "ok" answers aren't limited.
 
 **Friends**: up to 8 entries, friends first then game servers; `info` is the game, "online", or
 "players/max" for a server ("down" if unreachable). `online` = friends online. `joined` (optional)

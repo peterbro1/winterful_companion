@@ -8,6 +8,9 @@ internal static class Program
 {
     internal const string SingleInstanceMutex = "ESP32Companion.SingleInstance";
 
+    /// <summary>Set by a second launch so the running instance opens its Settings window.</summary>
+    internal const string ShowSettingsEvent = "ESP32Companion.ShowSettings";
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -26,10 +29,25 @@ internal static class Program
             // The previous owner died without releasing; we now hold it.
             owned = true;
         }
-        if (!owned) return; // another instance is already running
+        if (!owned)
+        {
+            // Already running (in the tray): starting the exe again opens its Settings window.
+            try { using var show = EventWaitHandle.OpenExisting(ShowSettingsEvent); show.Set(); } catch { }
+            return;
+        }
 
         // A previous self-update leaves the replaced exe behind as ".old"; remove it once it's unlocked.
         ThreadPool.QueueUserWorkItem(_ => GitHubReleases.CleanUpOldExe());
+
+        AppLog.Write($"--- ESP32Companion {Application.ProductVersion.Split('+')[0]} starting");
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            AppLog.Write($"UI error: {e.Exception}");
+            MessageBox.Show($"Something went wrong: {e.Exception.Message}\n\nDetails are in {AppLog.FilePath}",
+                "Dial Companion", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => AppLog.Write($"Fatal error: {e.ExceptionObject}");
 
         try
         {

@@ -210,6 +210,8 @@ public sealed class CompanionService : IDisposable
             Stand = Math.Max(1, Config.Pet.StandUpMinutes),
             Water = Math.Max(1, Config.Pet.WaterMinutes),
             BleOn = Config.Bluetooth.Enabled,
+            QuietFrom = Config.Pet.QuietHours ? Math.Clamp(Config.Pet.QuietFrom, 0, 23) : -1,
+            QuietTo = Config.Pet.QuietHours ? Math.Clamp(Config.Pet.QuietTo, 0, 23) : -1,
             OtaUrl = repo.Length > 0
                 ? $"https://github.com/{repo}/releases/latest/download/manifest.json"
                 : Config.Firmware.ManifestUrl.Trim(),

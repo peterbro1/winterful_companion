@@ -185,6 +185,8 @@ public sealed class SettingsMessage
     public int Stand { get; set; }             // stand-up reminder, minutes of PC activity
     public int Water { get; set; }             // water reminder, minutes of PC activity
     public bool BleOn { get; set; }
+    public int QuietFrom { get; set; } = -1;   // quiet hours (no beeps/barks for pages and reminders), -1 = off
+    public int QuietTo { get; set; } = -1;
     public string OtaUrl { get; set; } = "";   // online update manifest; empty = no check
 }
 

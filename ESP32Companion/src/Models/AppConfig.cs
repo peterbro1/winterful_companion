@@ -260,6 +260,7 @@ public sealed class AppConfig
     };
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class SerialConfig
 {
     /// <summary>COM port, e.g. "COM5". Empty = auto-detect.</summary>
@@ -289,6 +290,7 @@ public sealed class SerialConfig
     public int ReconnectIntervalMs { get; set; } = 2000;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class MonitoringConfig
 {
     public bool Enabled { get; set; } = true;
@@ -298,6 +300,7 @@ public sealed class MonitoringConfig
     public bool UseLibreHardwareMonitor { get; set; } = true;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class DisplayConfig
 {
     /// <summary>0-100 target screen brightness for the device panel.</summary>
@@ -310,6 +313,7 @@ public sealed class DisplayConfig
     public bool SendMedia { get; set; } = true;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class IntegrationsConfig
 {
     public WeatherConfig Weather { get; set; } = new();
@@ -318,6 +322,7 @@ public sealed class IntegrationsConfig
     public CalendarConfig Calendar { get; set; } = new();
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class WeatherConfig
 {
     /// <summary>Show the weather on the Dial (needs <see cref="City"/> and the Dial's Wi-Fi).</summary>
@@ -334,6 +339,7 @@ public sealed class WeatherConfig
     public int RefreshMinutes { get; set; } = 30;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class SpotifyConfig
 {
     public bool Enabled { get; set; }
@@ -341,12 +347,14 @@ public sealed class SpotifyConfig
     public string ClientSecret { get; set; } = "";
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class CalendarConfig
 {
     public bool Enabled { get; set; }
     public string IcsUrl { get; set; } = "";
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class FirmwareConfig
 {
     public bool CheckForUpdates { get; set; }
@@ -360,6 +368,7 @@ public sealed class FirmwareConfig
 /// Automatic updates from the project's GitHub releases. Everything here is off while
 /// <see cref="EffectiveRepo"/> is empty.
 /// </summary>
+[TypeConverter(typeof(SectionConverter))]
 public sealed class UpdatesConfig
 {
     /// <summary>
@@ -384,6 +393,7 @@ public sealed class UpdatesConfig
     public int CheckHours { get; set; } = 6;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class WifiConfig
 {
     /// <summary>Network name. Empty = the Dial stays off Wi-Fi.</summary>
@@ -392,6 +402,7 @@ public sealed class WifiConfig
     public string Password { get; set; } = "";
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class PagerConfig
 {
     public bool Enabled { get; set; } = true;
@@ -414,6 +425,7 @@ public sealed class PagerConfig
     }
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class PetConfig
 {
     public bool Enabled { get; set; } = true;
@@ -421,14 +433,20 @@ public sealed class PetConfig
     public int StandUpMinutes { get; set; } = 60;
     /// <summary>Remind you to drink water after this many minutes of PC use.</summary>
     public int WaterMinutes { get; set; } = 90;
+    /// <summary>Between these hours (0-23) the Dial doesn't beep or bark for pages and reminders.</summary>
+    public bool QuietHours { get; set; } = true;
+    public int QuietFrom { get; set; } = 23;
+    public int QuietTo { get; set; } = 7;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class BluetoothConfig
 {
     /// <summary>Let the Dial pair as a Bluetooth media remote (volume, play/pause, tracks) when this app isn't running.</summary>
     public bool Enabled { get; set; } = true;
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class FriendsConfig
 {
     /// <summary>A free Steam Web API key (steamcommunity.com/dev/apikey). Empty = no Steam friends.</summary>
@@ -441,6 +459,7 @@ public sealed class FriendsConfig
     public List<GameServer> Servers { get; set; } = new();
 }
 
+[TypeConverter(typeof(SectionConverter))]
 public sealed class GameServer
 {
     public string Name { get; set; } = "";
@@ -453,6 +472,7 @@ public sealed class GameServer
 }
 
 /// <summary>An NFC tag and what tapping it on the Dial opens.</summary>
+[TypeConverter(typeof(SectionConverter))]
 public sealed class NfcTag
 {
     /// <summary>The tag's UID as hex, filled in when it's first tapped.</summary>
@@ -463,4 +483,15 @@ public sealed class NfcTag
     public string? Arguments { get; set; }
 
     public override string ToString() => string.IsNullOrEmpty(Name) ? Uid : $"{Name} ({Uid})";
+}
+
+/// <summary>
+/// Lets the Settings window's Advanced grid expand a settings section in place, without printing
+/// the section's class name as its value.
+/// </summary>
+public sealed class SectionConverter : ExpandableObjectConverter
+{
+    public override object? ConvertTo(ITypeDescriptorContext? context, System.Globalization.CultureInfo? culture,
+        object? value, Type destinationType) =>
+        destinationType == typeof(string) ? "" : base.ConvertTo(context, culture, value, destinationType);
 }

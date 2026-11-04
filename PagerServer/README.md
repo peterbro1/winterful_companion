@@ -40,6 +40,13 @@ or in the Zero Trust dashboard: Networks → Tunnels → your tunnel → Public 
 `pager.example.com` → `HTTP` `localhost:8787`. Don't put Cloudflare Access in front of it (the
 Dials can't log in); the group code is the shared secret.
 
+## Trying it on your home network first
+
+Without a tunnel, run it on a PC on the same Wi-Fi as the Dial with `PAGER_HOST=0.0.0.0` (allow
+Python through Windows Firewall on private networks), and use `http://<that PC's IP>:8787` as the
+server address. The Dials accept plain `http://` addresses for exactly this; friends elsewhere need
+the HTTPS tunnel address.
+
 ## Point the Dials at it
 
 In the companion app's Settings → Pager: `ServerUrl` = `https://pager.example.com`, and give every
