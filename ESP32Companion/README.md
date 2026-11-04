@@ -87,7 +87,7 @@ Swipe left/right on the Dial to switch menus. Out of the box:
 | Media   | next / previous track | play / pause            |
 | Launch  | pick a shortcut       | open it on the PC       |
 | Friends | scroll who's online   | page your group         |
-| Dog     | change the dog's pose | bark                    |
+| Dog     | change the dog's pose | pet the dog             |
 
 A long press in any menu opens Settings. Edit the Launch list under **Shortcuts** (Name shown on
 the Dial, Target = program name, full path, folder or URL; the first eight are sent).

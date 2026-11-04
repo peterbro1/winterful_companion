@@ -204,7 +204,7 @@ public sealed class CompanionService : IDisposable
             Fahrenheit = string.Equals(weather.Units, "fahrenheit", StringComparison.OrdinalIgnoreCase),
             PagerOn = Config.Pager.Enabled && !string.IsNullOrWhiteSpace(Config.Pager.ServerUrl),
             Group = Config.Pager.Group.Trim(),
-            Name = Config.Pager.Name.Trim(),
+            Name = Config.Pager.NameFor(Link.Device?.Id),
             PagerUrl = Config.Pager.ServerUrl.Trim().TrimEnd('/'),
             PetOn = Config.Pet.Enabled,
             Stand = Math.Max(1, Config.Pet.StandUpMinutes),
@@ -212,6 +212,7 @@ public sealed class CompanionService : IDisposable
             BleOn = Config.Bluetooth.Enabled,
             QuietFrom = Config.Pet.QuietHours ? Math.Clamp(Config.Pet.QuietFrom, 0, 23) : -1,
             QuietTo = Config.Pet.QuietHours ? Math.Clamp(Config.Pet.QuietTo, 0, 23) : -1,
+            Menus = Config.Screens.Mask(),
             OtaUrl = repo.Length > 0
                 ? $"https://github.com/{repo}/releases/latest/download/manifest.json"
                 : Config.Firmware.ManifestUrl.Trim(),

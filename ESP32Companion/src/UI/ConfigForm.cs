@@ -38,15 +38,19 @@ public sealed class ConfigForm : Form
     private readonly TextBox _pagerUrl = Field();
     private readonly TextBox _group = Field();
     private readonly TextBox _name = Field();
+    private readonly TextBox _dialName = Field();
+    private readonly Label _dialNameHint = new() { AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(560, 0) };
     private readonly Label _pagerTest = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
 
     // Dog & Dial
     private readonly CheckBox _petOn = new() { Text = "Stand-up and water reminders", AutoSize = true };
     private readonly NumericUpDown _stand = Minutes();
     private readonly NumericUpDown _water = Minutes();
-    private readonly CheckBox _quiet = new() { Text = "Quiet hours: no beeps or barks", AutoSize = true };
+    private readonly CheckBox _quiet = new() { Text = "Quiet hours: no beeps", AutoSize = true };
     private readonly NumericUpDown _quietFrom = Hour(), _quietTo = Hour();
     private readonly CheckBox _bluetooth = new() { Text = "Bluetooth media remote when this app isn't running", AutoSize = true };
+    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Dog" };
+    private readonly CheckBox[] _screens = ScreenNames.Select(n => new CheckBox { Text = n, AutoSize = true }).ToArray();
 
     // Friends
     private readonly TextBox _steamKey = Field(password: true);
@@ -169,12 +173,20 @@ public sealed class ConfigForm : Form
             Button("New code", (_, _) => _group.Text = PagerConfig.NewGroup()));
         t.Hint("Share the group code with your friends; it's the group's password.");
         t.Row("Your name", _name);
+        t.Row("This dial's name", _dialName);
+        t.Add(_dialNameHint);
         return t.Tab;
     }
 
     private TabPage DogTab()
     {
         var t = Page("Dog & Dial");
+        t.Section("Screens");
+        t.Hint("Swiping on the Dial goes through the screens ticked here. Pages from friends show full screen either way.");
+        var screens = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 6) };
+        screens.Controls.AddRange(_screens);
+        t.Add(screens);
+        t.Section("Reminders");
         t.Add(_petOn);
         t.Row("Stand up after", _stand, new Label { Text = "minutes at the PC", AutoSize = true, Anchor = AnchorStyles.Left });
         t.Row("Drink water every", _water, new Label { Text = "minutes at the PC", AutoSize = true, Anchor = AnchorStyles.Left });
@@ -187,7 +199,8 @@ public sealed class ConfigForm : Form
                "as \"paged at ...\" until you touch it.");
         t.Section("Bluetooth");
         t.Add(_bluetooth);
-        t.Hint("Pair \"M5 Dial\" from a laptop, Mac or phone; Volume and Media then control it whenever this app isn't connected.");
+        t.Hint("Pair \"M5 Dial\" (a CrowPanel shows up as \"Dog Dial\") from a laptop, Mac or phone; Volume and Media " +
+               "then control it whenever this app isn't connected.");
         return t.Tab;
     }
 
@@ -251,6 +264,15 @@ public sealed class ConfigForm : Form
         _pagerUrl.Text = c.Pager.ServerUrl;
         _group.Text = c.Pager.Group;
         _name.Text = c.Pager.Name;
+        var dial = _service.Link.Device;
+        _dialName.Enabled = dial?.Id is { Length: > 0 };
+        _dialName.Text = dial?.Id is { Length: > 0 } id && c.Pager.DialNames.TryGetValue(id, out var own) ? own : "";
+        _dialNameHint.Text = _dialName.Enabled
+            ? $"Only for the dial connected now ({dial!.Dev}). Leave it empty to use your name; handy with two dials on one PC."
+            : "Connect a dial to give it a name of its own (handy with two dials on one PC).";
+
+        bool[] screens = { c.Screens.Clock, c.Screens.Volume, c.Screens.Mic, c.Screens.Media, c.Screens.Launch, c.Screens.Friends, c.Screens.Dog };
+        for (int i = 0; i < _screens.Length; i++) _screens[i].Checked = screens[i];
 
         _petOn.Checked = c.Pet.Enabled;
         _stand.Value = Math.Clamp(c.Pet.StandUpMinutes, (int)_stand.Minimum, (int)_stand.Maximum);
@@ -292,6 +314,20 @@ public sealed class ConfigForm : Form
         c.Pager.ServerUrl = _pagerUrl.Text.Trim().TrimEnd('/');
         c.Pager.Group = _group.Text.Trim().ToLowerInvariant();
         c.Pager.Name = _name.Text.Trim();
+        if (_service.Link.Device?.Id is { Length: > 0 } dialId)
+        {
+            var own = _dialName.Text.Trim();
+            if (own.Length == 0 || own == c.Pager.Name) c.Pager.DialNames.Remove(dialId);
+            else c.Pager.DialNames[dialId] = own;
+        }
+
+        c.Screens.Clock = _screens[0].Checked;
+        c.Screens.Volume = _screens[1].Checked;
+        c.Screens.Mic = _screens[2].Checked;
+        c.Screens.Media = _screens[3].Checked;
+        c.Screens.Launch = _screens[4].Checked;
+        c.Screens.Friends = _screens[5].Checked;
+        c.Screens.Dog = _screens[6].Checked;
 
         c.Pet.Enabled = _petOn.Checked;
         c.Pet.StandUpMinutes = (int)_stand.Value;
@@ -316,6 +352,12 @@ public sealed class ConfigForm : Form
             _tabs.SelectedIndex = 1;
             MessageBox.Show(this, "The group code must be at least 8 letters or digits.", "Pager",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (!_screens.Any(s => s.Checked))
+        {
+            _tabs.SelectedIndex = 2;
+            MessageBox.Show(this, "Keep at least one screen on.", "Screens", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         // Drop rows left empty in the grids (on the copy: the grids are bound to _working's lists).

@@ -13,13 +13,15 @@
 //     MEDIA    knob: next / prev track  press: play / pause         pill: what's playing
 //     LAUNCH   knob: pick a shortcut    press: open it on the PC    (shortcuts set in the app's Settings)
 //     FRIENDS  knob: scroll who's online / server status            press: page your group "wanna play?"
-//     DOG      knob: next / prev pose   press: bark                 ring: how happy the dog is
+//     DOG      knob: next / prev pose   press: pet the dog          ring: how happy the dog is
 //   Long press (any menu): open the companion's Settings.   Tap: pet the dog.
+//   Each menu can be switched off in the app's Settings (Dog & Dial > Screens).
 //   With the PC app closed, Volume and Media drive any paired Bluetooth device instead ("M5 Dial").
 //
 //   The pet: after an hour of PC use without a break the dog paces and asks you to stand up; every
 //   90 minutes it asks for water. Press when done; taking breaks and petting it keep it happy.
-//   A page from a friend pops up with a bark; press to answer "I'm in".
+//   A page from a friend takes over the whole screen, whatever menu is up; press to answer
+//   "I'm in", swipe or tap to dismiss it.
 //
 // Boards:     the M5Stack Dial and the Elecrow CrowPanel 1.28" rotary display, from one build: it
 //             works out which board it's on at startup (board.h). Tools > Board > "ESP32S3 Dev
@@ -37,7 +39,7 @@
 #include "net.h"
 #include "blehid.h"
 
-#define FW_VERSION "1.4.2"
+#define FW_VERSION "1.4.3"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -95,7 +97,10 @@ int      stIdleSec   = -1;      // seconds since the last keyboard / mouse input
 // act here. The ring and the pill show the current menu's value.
 enum MenuId : uint8_t { MENU_CLOCK, MENU_VOLUME, MENU_MIC, MENU_MEDIA, MENU_LAUNCH, MENU_FRIENDS, MENU_DOG, MENU_COUNT };
 const char* const MENU_NAMES[MENU_COUNT]  = {"clock", "volume", "mic", "media", "launch", "friends", "dog"};  // on the wire
-const char* const MENU_TITLES[MENU_COUNT] = {"CLOCK", "VOLUME", "MIC", "MEDIA", "LAUNCH", "FRIENDS", "DOG"};
+const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Dog"};
+// Which menus are on (bit n = MenuId n), from the app's Settings; kept in flash under "menus".
+constexpr uint8_t ALL_MENUS = (1 << MENU_COUNT) - 1;
+uint8_t  menuMask = ALL_MENUS;
 uint8_t  menu = MENU_VOLUME;
 uint32_t menuShowUntil = 0;     // show the menu's title in the pill until this time
 constexpr uint32_t MENU_POPUP_MS = 1200;
@@ -118,12 +123,10 @@ char     friendNames[MAX_FRIENDS][17];
 char     friendInfo[MAX_FRIENDS][14];
 int      friendCount = 0, friendsOnline = 0, friendSel = 0;
 
-// One short message over the pill: a page from a friend, someone coming online, an NFC tag...
-enum PopupKind : uint8_t { POP_INFO, POP_PAGE };
+// One short message over the pill: someone coming online, an NFC tag, "Paged!"...
 struct Popup {
   char      big[24] = "", small[24] = "";
   uint16_t  col = 0;
-  PopupKind kind = POP_INFO;
   uint32_t  until = 0;
 };
 Popup popup;
@@ -135,6 +138,20 @@ char pendingPage[24] = "";
 struct MissedPages { char from[24] = ""; char when[12] = ""; int count = 0; };
 MissedPages missed;
 
+// A page from a friend takes over the whole screen, whichever menu is up (see updatePageScreen):
+// "wanna play?" for 30 s (press = "I'm in"), or a friend's "I'm in" answer for a few seconds.
+struct PageAlert {
+  bool     on = false;
+  bool     play = true;             // false = someone answered "I'm in"
+  char     from[24] = "";
+  uint32_t since = 0, until = 0;
+  bool     drawn = false;           // the static parts are on the panel
+  int      ringShown = 100;         // countdown ring, % left as drawn
+  uint8_t  frame = 0;
+  uint32_t nextFrame = 0;
+};
+PageAlert pageAlert;
+
 // Settings kept in flash (the network ones live in NetConfig, see net.h).
 struct DialPrefs {
   bool     petOn = true;
@@ -142,7 +159,7 @@ struct DialPrefs {
   bool     bleOn = true;
   int16_t  utcOffsetMin = 0;    // the PC's, for the clock before the weather service reports one
   uint8_t  happiness = 70;
-  int8_t   quietFrom = 23, quietTo = 7;  // no beeps or barks between these hours (-1 = off)
+  int8_t   quietFrom = 23, quietTo = 7;  // no beeps between these hours (-1 = off)
 };
 DialPrefs prefsData;
 NetConfig netCfg;
@@ -167,10 +184,10 @@ struct OverlayState {
   bool     alive = false;
   bool     micOff = false;
   uint8_t  menu = 0;
+  uint8_t  menuMask = 0;
   int      ringVal = -1;        // 0-100 fill of the gauge, -1 = empty
   uint16_t ringCol = 0;
-  uint8_t  pillLines = 1;       // 1 = one centred line (small), 2 = value over a label
-  uint8_t  bigFont = 4;         // Font4 for short values, Font2 for longer names
+  uint8_t  pillLines = 1;       // 1 = one centred line, 2 = value over a label
   uint16_t bigCol = 0;
   uint16_t edgeCol = 0;
   char     big[24] = "", small[24] = "";
@@ -196,7 +213,7 @@ uint32_t  reactUntil = 0;
 uint32_t  lastInputMs = 0;
 
 // Each knob click steps through these poses; the pick holds a while, then the mood takes over.
-const DogAnimId POSE_CYCLE[] = {ANIM_SIT, ANIM_WAG, ANIM_WALK, ANIM_RUN, ANIM_BARK, ANIM_SLEEP};
+const DogAnimId POSE_CYCLE[] = {ANIM_SIT, ANIM_WAG, ANIM_WALK, ANIM_RUN, ANIM_SLEEP};
 constexpr int      POSE_COUNT   = sizeof(POSE_CYCLE) / sizeof(POSE_CYCLE[0]);
 constexpr uint32_t POSE_HOLD_MS = 60000;   // after the last click
 int       poseIdx     = 0;
@@ -390,16 +407,41 @@ static void parseShortcuts() {
 }
 
 // ---- popups & sounds -----------------------------------------------------------------------
-static void showPopup(const char* big, const char* small, uint16_t col, uint32_t forMs, PopupKind kind = POP_INFO) {
+static void showPopup(const char* big, const char* small, uint16_t col, uint32_t forMs) {
   strlcpy(popup.big, big, sizeof(popup.big));
   strlcpy(popup.small, small, sizeof(popup.small));
   popup.col = col;
-  popup.kind = kind;
   popup.until = millis() + forMs;
   menuShowUntil = 0;
   dirty = true;
 }
 static bool popupShowing() { return millis() < popup.until; }
+
+// Pages take over the screen until answered, dismissed or timed out; closing one redraws the menu.
+static void showPage(const char* from, bool play) {
+  strlcpy(pageAlert.from, from, sizeof(pageAlert.from));
+  pageAlert.play = play;
+  pageAlert.since = millis();
+  pageAlert.until = pageAlert.since + (play ? 30000 : 6000);
+  pageAlert.on = true;
+  pageAlert.drawn = false;
+}
+static void closePage() {
+  if (!pageAlert.on) return;
+  pageAlert.on = false;
+  shown.valid = false;  // repaint the whole menu screen
+  dirty = true;
+}
+
+// Menus that are switched on, in order. Never empty: an all-off mask means all on.
+static bool menuOn(uint8_t m) { return menuMask & (1 << m); }
+static uint8_t nextMenu(uint8_t from, int dir) {
+  for (int i = 1; i <= MENU_COUNT; i++) {
+    uint8_t m = (uint8_t)((from + dir * i + MENU_COUNT * 2) % MENU_COUNT);
+    if (menuOn(m)) return m;
+  }
+  return from;
+}
 
 // ---- clock ---------------------------------------------------------------------------------
 // System time is UTC (set by the PC's Settings or by NTP over Wi-Fi). The local offset comes from
@@ -412,7 +454,7 @@ static bool localTime(struct tm& out) {
   return true;
 }
 
-// Quiet hours (from the app; default 11 pm to 7 am): no beeps or barks for pages and reminders.
+// Quiet hours (from the app; default 11 pm to 7 am): no beeps for pages and reminders.
 // The knob's own clicks still sound, since someone is using it.
 static bool quietNow() {
   struct tm t;
@@ -446,6 +488,9 @@ static void loadPrefs() {
   memset(&netCfg, 0, sizeof(netCfg));  // zeroed so whole-struct compares see only real changes
   if (prefs.getBytesLength("net") == sizeof(NetConfig)) prefs.getBytes("net", &netCfg, sizeof(NetConfig));
   if (prefs.getBytesLength("prefs") == sizeof(DialPrefs)) prefs.getBytes("prefs", &prefsData, sizeof(DialPrefs));
+  menuMask = prefs.getUChar("menus", ALL_MENUS) & ALL_MENUS;
+  if (!menuMask) menuMask = ALL_MENUS;
+  if (!menuOn(menu)) menu = nextMenu(menu, 1);
 }
 static void savePrefs() { prefs.putBytes("prefs", &prefsData, sizeof(DialPrefs)); }
 
@@ -468,6 +513,16 @@ static void applySettings() {
   if (jGetNum("quietFrom", v)) p.quietFrom = (int8_t)constrain((int)v, -1, 23);
   if (jGetNum("quietTo", v)) p.quietTo = (int8_t)constrain((int)v, -1, 23);
   if (memcmp(&p, &prefsData, sizeof(p)) != 0) { memcpy(&prefsData, &p, sizeof(p)); savePrefs(); }
+
+  if (jGetNum("menus", v)) {  // bit n = MenuId n is shown
+    uint8_t m = (uint8_t)((int)v & ALL_MENUS);
+    if (!m) m = ALL_MENUS;
+    if (m != menuMask) {
+      menuMask = m;
+      prefs.putUChar("menus", m);
+      if (!menuOn(menu)) { menu = nextMenu(menu, 1); menuShowUntil = 0; }
+    }
+  }
 
   NetConfig n;
   memcpy(&n, &netCfg, sizeof(n));
@@ -526,7 +581,7 @@ static void petRaise(PetAlert a) {
   petAlert = a;
   petAlertSince = petLastNag = petLastPenalty = millis();
   notifyTone(2200, 120);
-  if (!quietNow()) react(ANIM_BARK, 2500);
+  if (!quietNow()) react(ANIM_WAG, 2500);
   sendLog("info", a == ALERT_STAND ? "pet: time to stand up" : "pet: time for water");
   dirty = true;
 }
@@ -545,7 +600,7 @@ static void petUpdate(int idleSec) {
   if (idleSec < 60) {  // using the PC
     if (petOnBreak) {
       petOnBreak = false;
-      if (petWelcome) { react(ANIM_WAG, 4000); showPopup("HI!", "welcome back", rgb(120, 230, 120), 4000); }
+      if (petWelcome) { react(ANIM_WAG, 4000); showPopup("Hi!", "welcome back", rgb(120, 230, 120), 4000); }
       petWelcome = false;
     }
     petActiveMs += dt;
@@ -577,7 +632,7 @@ static void petTick() {
   if (now - petLastNag > 5UL * 60 * 1000) {
     petLastNag = now;
     notifyTone(2200, 120);
-    if (!quietNow()) react(ANIM_BARK, 2000);
+    if (!quietNow()) react(ANIM_WAG, 2000);
   }
   if (now - petLastPenalty > 15UL * 60 * 1000) { petLastPenalty = now; petHappy(-5); }
 }
@@ -588,7 +643,7 @@ static void petAcknowledge() {
   petClear();
   petHappy(+5);
   react(ANIM_WAG, 3000);
-  showPopup("THANKS!", "good human", rgb(120, 230, 120), 2500);
+  showPopup("Thanks!", "good human", rgb(120, 230, 120), 2500);
 }
 
 // ---- firmware update over USB ----------------------------------------------------------------
@@ -914,6 +969,79 @@ void drawDogBox() {
   lcd.endWrite();
 }
 
+// The dog at 1x (64x64) on a plain background, for the page screen; two 32-row strips.
+static void drawDogSmall(int x, int y, DogAnimId anim, int f, uint16_t bg) {
+  const uint8_t* art = DOG_ANIMS[anim].frames + f * SPRITE_W * SPRITE_H;
+  const uint16_t b = swap16(bg);
+  constexpr int ROWS = (int)(sizeof(strip) / sizeof(strip[0])) / SPRITE_W;
+  auto& lcd = LCD;
+  lcd.startWrite();
+  for (int y0 = 0; y0 < SPRITE_H; y0 += ROWS) {
+    const int rows = min(ROWS, SPRITE_H - y0);
+    for (int r = 0; r < rows; r++) {
+      const uint8_t* px = art + (y0 + r) * SPRITE_W;
+      uint16_t* row = strip + r * SPRITE_W;
+      for (int i = 0; i < SPRITE_W; i++) row[i] = px[i] ? dogPal[px[i]] : b;
+    }
+    lcd.pushImage(x, y + y0, SPRITE_W, rows, (const lgfx::swap565_t*)strip);
+  }
+  lcd.endWrite();
+}
+
+// ---- page screen -----------------------------------------------------------------------------
+// The whole screen while a page is up: the wagging dog, who it's from in big type, what to do, and
+// the ring running down the time left. Drawn straight to the panel: the text once, the dog on its
+// frame clock, the ring a slice at a time.
+const uint16_t PAGE_BG = rgb(16, 22, 44);
+constexpr int PAGE_DOG_Y = 30;
+
+static void updatePageScreen() {
+  auto& lcd = LCD;
+  const uint32_t now = millis();
+  const uint16_t accent = pageAlert.play ? RING_GOOD : RING_LAUNCH;
+  if (!pageAlert.drawn) {
+    pageAlert.drawn = true;
+    pageAlert.ringShown = 100;
+    pageAlert.frame = 0;
+    pageAlert.nextFrame = 0;
+    lcd.startWrite();
+    lcd.fillScreen(PAGE_BG);
+    lcd.fillArc(CX, CY, RING_OUT, RING_IN, RING_START, RING_START + RING_SWEEP, accent);
+    lcd.setTextDatum(middle_center);
+    static const lgfx::IFont* const NAME_FONTS[] = {&fonts::FreeSansBold18pt7b, &fonts::FreeSansBold12pt7b, &fonts::DejaVu18};
+    lcd.setTextColor(TFT_WHITE, PAGE_BG);
+    drawFitted(lcd, pageAlert.from, CX, 122, 180, NAME_FONTS, 3);
+    lcd.setTextColor(accent, PAGE_BG);
+    lcd.setFont(&fonts::DejaVu18);
+    lcd.drawString(pageAlert.play ? "wants to play!" : "is in!", CX, 154);
+    lcd.setFont(&fonts::DejaVu12);
+    if (pageAlert.play) {
+      lcd.setTextColor(PILL_LABEL, PAGE_BG);
+      lcd.drawString("press: I'm in", CX, 184);
+      lcd.setTextColor(PILL_DIM, PAGE_BG);
+      lcd.drawString("swipe: not now", CX, 202);
+    } else {
+      lcd.setTextColor(PILL_DIM, PAGE_BG);
+      lcd.drawString("tap to close", CX, 190);
+    }
+    lcd.endWrite();
+  }
+  // The ring empties from its end as the time runs out.
+  const uint32_t total = pageAlert.until - pageAlert.since;
+  const uint32_t left = pageAlert.until > now ? pageAlert.until - now : 0;
+  const int pct = (int)((uint64_t)left * 100 / max<uint32_t>(total, 1));
+  if (pct < pageAlert.ringShown) {
+    lcd.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(pct), volAngle(pageAlert.ringShown), RING_TRACK);
+    pageAlert.ringShown = pct;
+  }
+  if ((int32_t)(now - pageAlert.nextFrame) >= 0) {
+    const DogAnim& a = DOG_ANIMS[ANIM_WAG];
+    drawDogSmall(CX - SPRITE_W / 2, PAGE_DOG_Y, ANIM_WAG, pageAlert.frame, PAGE_BG);
+    pageAlert.frame = (pageAlert.frame + 1) % a.count;
+    pageAlert.nextFrame = now + a.frameMs;
+  }
+}
+
 // ---- overlay -------------------------------------------------------------------------------
 // `shown` (declared with the other state, above) is what the overlay currently displays;
 // updateOverlay compares against it and redraws only the parts whose value changed. Every element
@@ -927,9 +1055,8 @@ static void pillStatus(OverlayState& s, const char* text) {
 static void pillValue(OverlayState& s, const char* big, const char* small, uint16_t col = TFT_WHITE) {
   s.pillLines = 2;
   s.bigCol = col;
-  s.bigFont = strlen(big) <= 6 ? 4 : 2;
-  snprintf(s.big, sizeof(s.big), "%.13s", big);
-  snprintf(s.small, sizeof(s.small), "%.13s", small);
+  strlcpy(s.big, big, sizeof(s.big));
+  strlcpy(s.small, small, sizeof(s.small));
 }
 
 // The time over the weather (or the date); the fallback for menus that need the PC when it's off.
@@ -955,6 +1082,7 @@ static OverlayState currentOverlay() {
   s.valid = true;
   s.alive = pcAlive();
   s.menu = menu;
+  s.menuMask = menuMask;
   s.micOff = s.alive && stMicMuted && stMicVolume >= 0;
   s.edgeCol = s.alive ? PILL_EDGE : PILL_EDGE_IDLE;
   const char* waiting = s.alive ? "connected" : "waiting for PC app";
@@ -998,7 +1126,7 @@ static OverlayState currentOverlay() {
   int updating = fwActive ? (int)(fwNext * 100 / max<uint32_t>(fwSize, 1)) : netSt.otaProgress;
   if (updating >= 0) {
     snprintf(buf, sizeof(buf), "%d%%", updating);
-    pillValue(s, buf, "updating...", PILL_ALERT);
+    pillValue(s, buf, "updating", PILL_ALERT);
     s.edgeCol = PILL_ALERT;
     return s;
   }
@@ -1010,11 +1138,10 @@ static OverlayState currentOverlay() {
   }
   if (popupShowing()) {
     pillValue(s, popup.big, popup.small, popup.col);
-    if (popup.kind == POP_PAGE) s.edgeCol = RING_GOOD;
     return s;
   }
   if (petAlert != ALERT_NONE) {
-    pillValue(s, petAlert == ALERT_STAND ? "STAND UP" : "WATER!", "press = done", PILL_ALERT);
+    pillValue(s, petAlert == ALERT_STAND ? "Stand up" : "Water!", "press when done", PILL_ALERT);
     s.edgeCol = PILL_ALERT;
     return s;
   }
@@ -1034,7 +1161,7 @@ static OverlayState currentOverlay() {
     case MENU_VOLUME:
       if (haveStats && stVolume >= 0 && now < volShowUntil) {
         // volume pop-up while the knob is turning (or Windows changed it)
-        if (stMuted) pillValue(s, "MUTED", "volume", PILL_DIM);
+        if (stMuted) pillValue(s, "Muted", "volume", PILL_DIM);
         else { snprintf(buf, sizeof(buf), "%d%%", stVolume); pillValue(s, buf, "volume"); }
       } else if (haveStats) {
         char small[24];
@@ -1049,7 +1176,7 @@ static OverlayState currentOverlay() {
       else if (stMicVolume < 0) pillStatus(s, "no PC mic");
       else {
         snprintf(buf, sizeof(buf), "mic %d%%", stMicVolume);
-        pillValue(s, stMicMuted ? "MUTED" : "LIVE", buf, stMicMuted ? RING_BAD : TFT_WHITE);
+        pillValue(s, stMicMuted ? "Muted" : "Live", buf, stMicMuted ? RING_BAD : TFT_WHITE);
       }
       break;
     case MENU_MEDIA:
@@ -1068,7 +1195,7 @@ static OverlayState currentOverlay() {
       break;
     case MENU_FRIENDS:
       if (friendCount > 0) pillValue(s, friendNames[friendSel], friendInfo[friendSel]);
-      else if (netCfg.pagerOn && netCfg.pagerUrl[0]) pillValue(s, "FRIENDS", "press: page");
+      else if (netCfg.pagerOn && netCfg.pagerUrl[0]) pillValue(s, "Friends", "press: page");
       else pillStatus(s, "set up in app");
       break;
     case MENU_DOG:
@@ -1087,21 +1214,28 @@ static void drawDot(const OverlayState& s) {
 // One small dot per menu under the link dot; the current one is lit.
 static void drawMenuDots(const OverlayState& s) {
   auto& lcd = LCD;
-  const int x0 = CX - (MENU_COUNT - 1) * 5;
+  const int xAll = CX - (MENU_COUNT - 1) * 5;
+  int n = 0;
+  for (int i = 0; i < MENU_COUNT; i++) if (s.menuMask & (1 << i)) n++;
+  const int x0 = CX - (n - 1) * 5;
   lcd.startWrite();
-  lcd.fillRect(x0 - 4, MENU_DOTS_Y - 4, (MENU_COUNT - 1) * 10 + 9, 9, SKY);
-  for (int i = 0; i < MENU_COUNT; i++) {
-    if (i == s.menu) lcd.fillCircle(x0 + i * 10, MENU_DOTS_Y, 3, PILL_EDGE);
-    else             lcd.fillCircle(x0 + i * 10, MENU_DOTS_Y, 2, rgb(90, 96, 130));
+  lcd.fillRect(xAll - 4, MENU_DOTS_Y - 4, (MENU_COUNT - 1) * 10 + 9, 9, SKY);
+  if (n > 1) {  // a single menu needs no dots
+    for (int i = 0, k = 0; i < MENU_COUNT; i++) {
+      if (!(s.menuMask & (1 << i))) continue;
+      if (i == s.menu) lcd.fillCircle(x0 + k * 10, MENU_DOTS_Y, 3, PILL_EDGE);
+      else             lcd.fillCircle(x0 + k * 10, MENU_DOTS_Y, 2, rgb(90, 96, 130));
+      k++;
+    }
   }
   lcd.endWrite();
 }
 
 static void drawMicLabel(const OverlayState& s) {
   auto& lcd = LCD;
-  lcd.fillRect(CX - 26, MIC_LABEL_Y - 5, 52, 10, SKY);
+  lcd.fillRect(CX - 30, MIC_LABEL_Y - 6, 60, 12, SKY);
   if (!s.micOff) return;
-  lcd.setFont(&fonts::Font0);
+  lcd.setFont(&fonts::DejaVu9);
   lcd.setTextDatum(middle_center);
   lcd.setTextColor(RING_BAD, SKY);
   lcd.drawString("MIC OFF", CX, MIC_LABEL_Y);
@@ -1128,23 +1262,45 @@ static void drawRingDelta(int from, int to, uint16_t col) {
   else           LCD.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(to), volAngle(from), RING_TRACK);
 }
 
+// Text in the largest of `fonts` (largest first) that fits maxW; in the last one, cut with "..".
+static void drawFitted(LovyanGFX& g, const char* text, int x, int y, int maxW,
+                       const lgfx::IFont* const* fonts, int nFonts) {
+  for (int i = 0; i < nFonts; i++) {
+    g.setFont(fonts[i]);
+    if (g.textWidth(text) <= maxW || i == nFonts - 1) break;
+  }
+  char buf[32];
+  strlcpy(buf, text, sizeof(buf));
+  if (g.textWidth(buf) > maxW) {
+    size_t n = strlen(buf);
+    while (n > 1) {
+      buf[--n] = 0;
+      while (n && buf[n - 1] == ' ') buf[--n] = 0;
+      char t[36];
+      snprintf(t, sizeof(t), "%s..", buf);
+      if (g.textWidth(t) <= maxW) { strlcpy(buf, t, sizeof(buf)); break; }
+    }
+  }
+  g.drawString(buf, x, y);
+}
+static const lgfx::IFont* const FONTS_BIG[]   = {&fonts::DejaVu24, &fonts::DejaVu18, &fonts::DejaVu12};
+static const lgfx::IFont* const FONTS_LINE[]  = {&fonts::DejaVu18, &fonts::DejaVu12};
+static const lgfx::IFont* const FONTS_SMALL[] = {&fonts::DejaVu12, &fonts::DejaVu9};
+
 static void drawPill(const OverlayState& s) {
   pillSpr.fillSprite(GROUND);
-  pillSpr.fillRoundRect(0, 0, PILL_W, PILL_H, 9, rgb(0, 0, 0));
-  pillSpr.drawRoundRect(0, 0, PILL_W, PILL_H, 9, s.edgeCol);
+  pillSpr.fillRoundRect(0, 0, PILL_W, PILL_H, 12, rgb(8, 10, 16));
+  pillSpr.drawRoundRect(0, 0, PILL_W, PILL_H, 12, s.edgeCol);
   pillSpr.setTextDatum(middle_center);
-  const int cx = PILL_W / 2;
+  const int cx = PILL_W / 2, inner = PILL_W - 14;
   if (s.pillLines == 1) {
     pillSpr.setTextColor(PILL_TEXT);
-    pillSpr.setFont(&fonts::Font2);
-    pillSpr.drawString(s.small, cx, 20);
+    drawFitted(pillSpr, s.small, cx, PILL_H / 2, inner, FONTS_LINE, 2);
   } else {
     pillSpr.setTextColor(s.bigCol);
-    pillSpr.setFont(s.bigFont == 4 ? &fonts::Font4 : &fonts::Font2);
-    pillSpr.drawString(s.big, cx, s.bigFont == 4 ? 15 : 16);
+    drawFitted(pillSpr, s.big, cx, 16, inner, FONTS_BIG, 3);
     pillSpr.setTextColor(PILL_LABEL);
-    pillSpr.setFont(&fonts::Font2);
-    pillSpr.drawString(s.small, cx, 33);
+    drawFitted(pillSpr, s.small, cx, 33, inner, FONTS_SMALL, 2);
   }
   pillSpr.pushSprite(&LCD, PILL_X, PILL_Y);
 }
@@ -1165,11 +1321,11 @@ void updateOverlay(bool full) {
     return;
   }
   if (s.alive != shown.alive) drawDot(s);
-  if (s.menu != shown.menu) drawMenuDots(s);
+  if (s.menu != shown.menu || s.menuMask != shown.menuMask) drawMenuDots(s);
   if (s.micOff != shown.micOff) drawMicLabel(s);
   if (s.ringCol != shown.ringCol) drawRing(s);
   else if (s.ringVal != shown.ringVal) drawRingDelta(shown.ringVal, s.ringVal, s.ringCol);
-  if (s.edgeCol != shown.edgeCol || s.pillLines != shown.pillLines || s.bigFont != shown.bigFont ||
+  if (s.edgeCol != shown.edgeCol || s.pillLines != shown.pillLines ||
       s.bigCol != shown.bigCol || strcmp(s.big, shown.big) != 0 || strcmp(s.small, shown.small) != 0)
     drawPill(s);
   shown = s;
@@ -1243,6 +1399,12 @@ void loop() {
   // Knob -> rotary event (net detents since last report).
   long enc = hw::encoderRead();
   long steps = (enc - lastEnc) / 4;  // one detent = 4 counts
+  if (steps != 0 && pageAlert.on) {  // turning the knob over a page dismisses it (seen, not missed)
+    lastEnc += steps * 4;
+    steps = 0;
+    pendingPage[0] = 0;
+    closePage();
+  }
   if (steps != 0) {
     lastEnc += steps * 4;
     clearMissed();
@@ -1286,17 +1448,24 @@ void loop() {
     clearMissed();
     bool isLong = (millis() - btnDownMs) >= 600;
     hw::tone(3200, 20);
-    if (!isLong && popupShowing() && popup.kind == POP_PAGE) {
-      netSendPage("ok");
+    if (pageAlert.on) {  // press answers a "wanna play?" page; a long press just dismisses it
+      if (pageAlert.play && !isLong) {
+        netSendPage("ok");
+        sendLog("info", "pager: answered I'm in");
+        showPopup("Sent", "you're in!", RING_GOOD, 2500);
+        react(ANIM_WAG, 2500);
+      }
       pendingPage[0] = 0;
-      sendLog("info", "pager: answered I'm in");
-      showPopup("SENT", "you're in!", RING_GOOD, 2500);
-      react(ANIM_WAG, 2500);
+      closePage();
     } else if (!isLong && petAlert != ALERT_NONE) {
       petAcknowledge();
     } else {
       sendButton(isLong ? "long" : "short");
-      react(ANIM_BARK, 1600);
+      react(ANIM_WAG, 1600);
+      if (!isLong && menu == MENU_DOG && prefsData.petOn && millis() - petLastPetted > 30000) {
+        petLastPetted = millis();  // pressing on the Dog menu pets it, like a tap
+        petHappy(+1);
+      }
       if (!isLong) {
         const bool viaBt = !pcAlive() && prefsData.bleOn && bleConnected();
         if (menu == MENU_LAUNCH && shortcutCount > 0) { launchFlashUntil = millis() + 1000; menuShowUntil = 0; dirty = true; }
@@ -1306,8 +1475,8 @@ void loop() {
           if (netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0]) {
             netSendPage("play");
             sendLog("info", "pager: sent wanna play");
-            showPopup("PAGED!", "wanna play?", RING_GOOD, 2500);
-          } else showPopup("PAGER", "set up in app", PILL_DIM, 2500);
+            showPopup("Paged!", "wanna play?", RING_GOOD, 2500);
+          } else showPopup("Pager", "set up in app", PILL_DIM, 2500);
         }
       }
     }
@@ -1316,15 +1485,17 @@ void loop() {
   // Touch -> tap (pet the dog) or a left/right swipe (next / previous menu).
   auto tp = hw::touch();
   if (tp.wasPressed()) { tStartX = tp.x; tStartY = tp.y; }
-  if (tp.wasReleased()) {
+  if (tp.wasReleased() && pageAlert.on) {  // a tap or swipe over a page dismisses it (seen, not missed)
+    pendingPage[0] = 0;
+    closePage();
+  } else if (tp.wasReleased()) {
     clearMissed();
     int dx = tp.x - tStartX, dy = tp.y - tStartY;
     if (abs(dx) > 40 || abs(dy) > 40) {
       if (abs(dx) > abs(dy)) {
-        menu = (uint8_t)((menu + (dx < 0 ? 1 : MENU_COUNT - 1)) % MENU_COUNT);
+        menu = nextMenu(menu, dx < 0 ? 1 : -1);
         menuShowUntil = millis() + MENU_POPUP_MS;
         launchFlashUntil = 0;
-        if (popupShowing() && popup.kind == POP_PAGE) pendingPage[0] = 0;  // seen it: not "missed"
         popup.until = 0;
         hw::tone(4500, 12);
         char msg[24]; snprintf(msg, sizeof(msg), "menu: %s", MENU_NAMES[menu]);
@@ -1342,7 +1513,7 @@ void loop() {
   pollNfc();
   petTick();
 
-  // Pages from friends (over Wi-Fi): pop up with a bark.
+  // Pages from friends (over Wi-Fi): full screen, whatever menu is up.
   Page page;
   if (netPopPage(page)) {
     char msg[80];
@@ -1350,19 +1521,22 @@ void loop() {
     snprintf(msg, sizeof(msg), "pager: %s from %s, %d s old%s", page.kind, page.from, page.age,
              stale ? " (too old, ignored)" : quiet ? " (quiet hours)" : "");
     sendLog("info", msg);
-    if (!stale) {
-      bool play = strcmp(page.kind, "ok") != 0;
+    const bool play = strcmp(page.kind, "ok") != 0;
+    if (!stale && !play && pageAlert.on && pageAlert.play) {
+      // Someone answered while an invite is still up here: leave the invite on screen.
+    } else if (!stale) {
       if (play) {
         if (pendingPage[0]) pageMissed();  // a second page replaces the first on screen
         strlcpy(pendingPage, page.from, sizeof(pendingPage));
       }
-      showPopup(page.from, play ? "wants to play" : "is in!", RING_GOOD, play ? 30000 : 8000, play ? POP_PAGE : POP_INFO);
+      showPage(page.from, play);
       notifyTone(play ? 1800 : 2600, 250);
-      if (!quiet) { react(ANIM_BARK, 3000); lastInputMs = millis(); }  // at night the dog sleeps through it
+      lastInputMs = millis();
     }
   }
   // The page's 30 s on screen ran out (or something replaced it) without an answer.
-  if (pendingPage[0] && !(popupShowing() && popup.kind == POP_PAGE)) pageMissed();
+  if (pageAlert.on && (int32_t)(millis() - pageAlert.until) >= 0) closePage();
+  if (pendingPage[0] && !(pageAlert.on && pageAlert.play)) pageMissed();
 
   // Twice a second: refresh the network snapshot, report status changes, let a Wi-Fi update install
   // only when nobody is using the Dial and the PC app isn't there to update it over USB, and
@@ -1421,7 +1595,9 @@ void loop() {
     newFrame = true;
   }
 
-  // Overlay only when something it shows may have changed; the dog box only on its own frames.
+  // A page owns the whole screen while it's up. Otherwise: the overlay only when something it shows
+  // may have changed, the dog box only on its own frames.
+  if (pageAlert.on) { updatePageScreen(); return; }
   if (dirty) { updateOverlay(false); dirty = false; }
   if (newFrame) drawDogBox();
 }

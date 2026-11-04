@@ -39,9 +39,11 @@ Swipe left or right to switch menus; turn the knob and press it to use one.
 | Media | next / previous track | play / pause |
 | Launch | pick a shortcut | open it |
 | Friends | who's online, game servers | page your group "wanna play?" |
-| Dog | change pose | bark |
+| Dog | change pose | pet the dog |
 
-Hold the button to open the app's Settings; tap the screen to pet the dog. With the app closed,
+Hold the button to open the app's Settings; tap the screen to pet the dog. Switch screens you
+don't use off in Settings → Dog & Dial. A page from a friend takes over the whole screen whatever
+menu is up: press to answer "I'm in", swipe to dismiss. With the app closed,
 Volume and Media control any device the Dial is paired with over Bluetooth ("M5 Dial"). Tap an NFC
 tag on the Dial to open whatever you've assigned to it in Settings.
 

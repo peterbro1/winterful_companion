@@ -24,6 +24,8 @@ public sealed class AppConfig
     public PagerConfig Pager { get; set; } = new();
     /// <summary>The dog's stand-up and water reminders.</summary>
     public PetConfig Pet { get; set; } = new();
+    /// <summary>Which screens (menus) the Dial shows when you swipe; switched-off ones are skipped.</summary>
+    public ScreensConfig Screens { get; set; } = new();
     /// <summary>The Dial as a Bluetooth media remote whenever this app isn't connected.</summary>
     public BluetoothConfig Bluetooth { get; set; } = new();
     /// <summary>Steam friends online and game-server status for the Dial's Friends menu.</summary>
@@ -412,6 +414,16 @@ public sealed class PagerConfig
     public string Name { get; set; } = Environment.UserName;
     /// <summary>Your pager relay server, e.g. "https://pager.example.com". Empty = pager off.</summary>
     public string ServerUrl { get; set; } = "";
+    /// <summary>
+    /// A different name for a particular dial, keyed by its device id (e.g. a second dial on the
+    /// same PC). Dials not listed use <see cref="Name"/>.
+    /// </summary>
+    public Dictionary<string, string> DialNames { get; set; } = new();
+
+    /// <summary>The name a dial pages with: its own entry in <see cref="DialNames"/>, else <see cref="Name"/>.</summary>
+    public string NameFor(string? deviceId) =>
+        deviceId is { Length: > 0 } && DialNames.TryGetValue(deviceId, out var n) && !string.IsNullOrWhiteSpace(n)
+            ? n.Trim() : Name.Trim();
 
     /// <summary>A random 12-character lowercase letters-and-digits code.</summary>
     public static string NewGroup()
@@ -433,10 +445,32 @@ public sealed class PetConfig
     public int StandUpMinutes { get; set; } = 60;
     /// <summary>Remind you to drink water after this many minutes of PC use.</summary>
     public int WaterMinutes { get; set; } = 90;
-    /// <summary>Between these hours (0-23) the Dial doesn't beep or bark for pages and reminders.</summary>
+    /// <summary>Between these hours (0-23) the Dial doesn't beep for pages and reminders.</summary>
     public bool QuietHours { get; set; } = true;
     public int QuietFrom { get; set; } = 23;
     public int QuietTo { get; set; } = 7;
+}
+
+/// <summary>The Dial's screens, in swipe order. At least one stays on.</summary>
+[TypeConverter(typeof(SectionConverter))]
+public sealed class ScreensConfig
+{
+    public bool Clock { get; set; } = true;
+    public bool Volume { get; set; } = true;
+    public bool Mic { get; set; } = true;
+    public bool Media { get; set; } = true;
+    public bool Launch { get; set; } = true;
+    public bool Friends { get; set; } = true;
+    public bool Dog { get; set; } = true;
+
+    /// <summary>Bit n = the firmware's menu n (clock, volume, mic, media, launch, friends, dog); never 0.</summary>
+    public int Mask()
+    {
+        bool[] on = { Clock, Volume, Mic, Media, Launch, Friends, Dog };
+        int m = 0;
+        for (int i = 0; i < on.Length; i++) if (on[i]) m |= 1 << i;
+        return m == 0 ? 0x7F : m;
+    }
 }
 
 [TypeConverter(typeof(SectionConverter))]
