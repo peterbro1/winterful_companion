@@ -1,0 +1,49 @@
+# Publishes the web installer (web/ + the latest release's firmware) to GitHub Pages.
+# Runs on main after each successful Release, or by hand (Actions > Pages > Run workflow).
+# It deploys from main rather than from the release tag because the github-pages environment only
+# accepts deployments from the default branch.
+name: Pages
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  web-installer:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the latest release's firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site
+          gh release download --repo "$GITHUB_REPOSITORY" --dir site \
+            --pattern bootloader.bin --pattern partitions.bin --pattern boot_app0.bin --pattern firmware.bin
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          cp web/index.html site/
+          sed "s/__VERSION__/${tag#v}/" web/manifest.json > site/manifest.json
+          ls -l site
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
