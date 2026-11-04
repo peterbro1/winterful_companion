@@ -12,7 +12,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>ESP32Companion</AssemblyName>
     <RootNamespace>ESP32Companion</RootNamespace>
-    <Version>1.4.1</Version>
+    <Version>1.4.2</Version>
     <Company>ESP32 Companion</Company>
     <Product>ESP32-S3 Rotary Companion</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>

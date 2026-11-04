@@ -3,50 +3,101 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>M5 Dial installer</title>
+  <title>Dog Dial installer</title>
+  <link rel="icon" href="dog.png">
   <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
   <style>
-    :root { color-scheme: light dark; --fg: #1d1d22; --bg: #f6f6f8; --muted: #5d5d68; --accent: #0a84c6; }
-    @media (prefers-color-scheme: dark) { :root { --fg: #ececf1; --bg: #16161b; --muted: #a2a2ad; --accent: #4cc2ff; } }
-    body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
-    main { max-width: 38rem; margin: 0 auto; padding: 3rem 1.25rem; }
-    h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
-    p.lede { color: var(--muted); margin-top: 0; }
-    ol { padding-left: 1.25rem; }
-    li { margin: .4rem 0; }
-    code { font-size: .92em; }
-    .install { margin: 2rem 0; }
-    esp-web-install-button button[slot="activate"] {
-      font: inherit; font-weight: 600; padding: .7rem 1.4rem; border: 0; border-radius: .5rem;
-      background: var(--accent); color: #fff; cursor: pointer;
+    :root {
+      color-scheme: light dark;
+      --fg: #1c1b22; --muted: #5f5d6b; --bg: #f4f1ea; --card: #ffffff; --line: #e4dfd3;
+      --accent: #0aa5e0; --accent-ink: #ffffff; --grass: #2f6b3a; --scarf: #d63a3a;
+      /* ESP Web Tools' own dialog */
+      --mdc-theme-primary: var(--accent);
     }
-    .note { color: var(--muted); font-size: .92rem; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #f1eee6; --muted: #aaa6b5; --bg: #15141c; --card: #1f1e28; --line: #2e2c3a;
+              --accent: #3cc4ff; --accent-ink: #0b1b24; }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--fg);
+      font: 19px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main { max-width: 40rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+
+    header { text-align: center; margin-bottom: 2.25rem; }
+    header img { width: 168px; height: 168px; image-rendering: pixelated; filter: drop-shadow(0 10px 18px rgb(0 0 0 / .18)); }
+    h1 { font-size: 2.6rem; line-height: 1.1; margin: 1rem 0 .5rem; letter-spacing: -.02em; }
+    .lede { color: var(--muted); font-size: 1.15rem; margin: 0 auto; max-width: 30rem; }
+    .boards { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: 1.1rem; }
+    .boards span {
+      font-size: .85rem; font-weight: 600; padding: .3rem .8rem; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--line);
+    }
+
+    .card {
+      background: var(--card); border: 1px solid var(--line); border-radius: 1.25rem;
+      padding: 1.75rem; box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 12px 32px rgb(0 0 0 / .06);
+    }
+    ol.steps { list-style: none; counter-reset: step; margin: 0 0 1.75rem; padding: 0; }
+    ol.steps li { counter-increment: step; position: relative; padding-left: 3rem; margin: 0 0 1.1rem; }
+    ol.steps li::before {
+      content: counter(step); position: absolute; left: 0; top: .05rem;
+      width: 2rem; height: 2rem; border-radius: 50%; display: grid; place-items: center;
+      background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 1rem;
+    }
+    ol.steps small { display: block; color: var(--muted); font-size: .9rem; }
+
+    .install { text-align: center; }
+    esp-web-install-button button[slot="activate"] {
+      font: inherit; font-size: 1.25rem; font-weight: 700; letter-spacing: .01em;
+      padding: .95rem 2.6rem; border: 0; border-radius: 999px; cursor: pointer;
+      background: var(--accent); color: var(--accent-ink);
+      box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 40%, transparent);
+      transition: transform .12s ease, box-shadow .12s ease;
+    }
+    esp-web-install-button button[slot="activate"]:hover { transform: translateY(-1px); box-shadow: 0 9px 22px color-mix(in srgb, var(--accent) 50%, transparent); }
+    .warn { display: block; color: var(--scarf); font-weight: 600; }
+
+    h2 { font-size: 1.35rem; margin: 2.5rem 0 .6rem; }
+    p { margin: 0 0 1rem; }
+    .muted { color: var(--muted); font-size: .95rem; }
+    code { font-size: .9em; background: color-mix(in srgb, var(--fg) 8%, transparent); padding: .1em .35em; border-radius: .3em; }
+    a { color: var(--accent); }
   </style>
 </head>
 <body>
   <main>
-    <h1>M5 Dial dog companion</h1>
-    <p class="lede">Put the desk-pet firmware on an M5Stack Dial, straight from the browser.</p>
+    <header>
+      <img src="dog.png" alt="A pixel-art dog sitting on a round dial screen">
+      <h1>Dog Dial</h1>
+      <p class="lede">A pixel-dog desk pet with volume, media, a clock and a friend pager, installed straight from your browser.</p>
+      <div class="boards"><span>M5Stack Dial</span><span>Elecrow CrowPanel 1.28″ rotary</span></div>
+    </header>
 
-    <ol>
-      <li>Use Chrome or Edge on a computer (Safari and Firefox can't talk to USB devices).</li>
-      <li>Plug the Dial in with a USB-C data cable.</li>
-      <li>Press <strong>Install</strong>, pick the Dial's port (USB JTAG/serial debug unit), and wait about a minute.</li>
-    </ol>
+    <section class="card">
+      <ol class="steps">
+        <li>Open this page in <strong>Chrome or Edge</strong> on a computer.
+          <small>Safari and Firefox can't talk to USB devices.</small></li>
+        <li>Plug the dial in with a USB-C <strong>data</strong> cable.</li>
+        <li>Press <strong>Install</strong>, pick the port that appears, and wait about a minute.
+          <small>It's called "USB JTAG/serial debug unit". The same firmware works on both boards and sets itself up for whichever one it's on.</small></li>
+      </ol>
+      <div class="install">
+        <esp-web-install-button manifest="manifest.json">
+          <button slot="activate">Install</button>
+          <span slot="unsupported" class="warn">This browser can't flash devices. Open this page in Chrome or Edge.</span>
+          <span slot="not-allowed" class="warn">Flashing needs a secure page (https).</span>
+        </esp-web-install-button>
+      </div>
+    </section>
 
-    <div class="install">
-      <esp-web-install-button manifest="manifest.json">
-        <button slot="activate">Install</button>
-        <span slot="unsupported">This browser can't flash devices. Open this page in Chrome or Edge.</span>
-        <span slot="not-allowed">Flashing needs a secure page (https).</span>
-      </esp-web-install-button>
-    </div>
-
-    <p>Then get the Windows companion app, <code>ESP32Companion.exe</code>, from the latest release
-      and run it. It finds the Dial on its own, and from then on keeps both itself and the Dial up to
-      date.</p>
-    <p class="note">You only need this page once. Later updates arrive through the app, or over
-      Wi-Fi when the Dial has it set up.</p>
+    <h2>Then</h2>
+    <p>Get <code>ESP32Companion.exe</code> from the <a href="https://github.com/peterbro1/winterful_companion/releases/latest">latest release</a>
+      and run it. It finds the dial on its own and from then on keeps both itself and the dial up to date.</p>
+    <p class="muted">You only need this page once. Later updates arrive through the app, or over Wi-Fi once the
+      dial has it set up. The CrowPanel has no speaker or NFC reader, so on it the dog is silent and NFC tags
+      are skipped; everything else is the same.</p>
   </main>
 </body>
 </html>

@@ -21,13 +21,15 @@
 //   90 minutes it asks for water. Press when done; taking breaks and petting it keep it happy.
 //   A page from a friend pops up with a bark; press to answer "I'm in".
 //
-// Board:      "M5Dial" (Tools > Board > esp32 > M5Dial), Flash Size "8MB", Partition Scheme
-//             "8M with spiffs" (two app slots, for updates). FQBN:
-//             esp32:esp32:m5stack_dial:PartitionScheme=default_8MB,FlashSize=8M
+// Boards:     the M5Stack Dial and the Elecrow CrowPanel 1.28" rotary display, from one build: it
+//             works out which board it's on at startup (board.h). Tools > Board > "ESP32S3 Dev
+//             Module", Flash Size "8MB", Partition Scheme "8M with spiffs" (two app slots, for
+//             updates), PSRAM disabled. FQBN:
+//             esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,CDCOnBoot=cdc,USBMode=hwcdc
 // Libraries:  "M5Dial" by M5Stack (pulls in M5Unified + M5GFX); the core's WiFi/BLE/Update
 // USB:        Tools > USB CDC On Boot > Enabled  (so Serial is the USB port the app opens)
 
-#include <M5Dial.h>
+#include "board.h"
 #include <Preferences.h>
 #include <Update.h>
 #include <sys/time.h>
@@ -35,7 +37,7 @@
 #include "net.h"
 #include "blehid.h"
 
-#define FW_VERSION "1.4.1"
+#define FW_VERSION "1.4.2"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -53,7 +55,7 @@ constexpr int PILL_X = CX - 52, PILL_Y = 186, PILL_W = 104, PILL_H = 42;
 // Off-screen buffer for the pill. (A whole-screen buffer would take 115 KB, which Wi-Fi + Bluetooth +
 // HTTPS need; the dog box is composed in small strips and everything else is drawn straight to the
 // panel.)
-M5Canvas pillSpr(&M5Dial.Display);
+M5Canvas pillSpr;
 
 // ---- companion protocol (matches docs/PROTOCOL.md + FrameCodec.cs) --------------------------
 static const uint8_t SOF0 = 0xA5, SOF1 = 0x5A, PROTO_VERSION = 1;
@@ -233,7 +235,8 @@ static void sendStr(uint8_t type, const char* s) { sendFrame(type, (const uint8_
 
 static void sendHello() {
   char p[128];
-  snprintf(p, sizeof(p), "{\"proto\":1,\"fw\":\"" FW_VERSION "\",\"dev\":\"M5Dial-DogCompanion\",\"id\":\"%s\"}", deviceId);
+  snprintf(p, sizeof(p), "{\"proto\":1,\"fw\":\"" FW_VERSION "\",\"dev\":\"%s\",\"board\":\"%s\",\"id\":\"%s\"}",
+           hw::boardDev(), hw::boardId(), deviceId);
   sendStr(MSG_HELLO, p);
 }
 static void sendLog(const char* level, const char* msg) {
@@ -417,7 +420,7 @@ static bool quietNow() {
   if (from < 0 || to < 0 || from == to || !localTime(t)) return false;
   return from < to ? (t.tm_hour >= from && t.tm_hour < to) : (t.tm_hour >= from || t.tm_hour < to);
 }
-static void notifyTone(uint16_t freq, uint32_t ms) { if (!quietNow()) M5Dial.Speaker.tone(freq, ms); }
+static void notifyTone(uint16_t freq, uint32_t ms) { if (!quietNow()) hw::tone(freq, ms); }
 
 // A page left the screen unanswered: keep who and when for the "missed" note.
 static void pageMissed() {
@@ -489,7 +492,7 @@ static void applySettings() {
     sendLog("info", "settings: saved");
   }
 
-  if (prefsData.bleOn && !bleStarted()) bleBegin("M5 Dial");
+  if (prefsData.bleOn && !bleStarted()) bleBegin(hw::btName());
   dirty = true;
 }
 
@@ -672,7 +675,7 @@ static void handleMessage(uint8_t type, const uint8_t* payload, uint16_t len) {
       float b;
       if (jGetNum("brightness", b)) {
         int bb = constrain((int)b, 0, 100);
-        M5Dial.Display.setBrightness(map(bb, 0, 100, 10, 255));
+        LCD.setBrightness(map(bb, 0, 100, 10, 255));
       }
       lastPcMs = millis();
     } break;
@@ -857,7 +860,7 @@ static float volAngle(int v) { return RING_START + RING_SWEEP * v / 100.0f; }
 
 // Static background, drawn only for a full redraw.
 void drawScene() {
-  auto& lcd = M5Dial.Display;
+  auto& lcd = LCD;
   lcd.startWrite();
   lcd.fillRect(0, 0, W, GROUND_Y, SKY);
   static const uint8_t stars[][2] = {{62, 40}, {168, 30}, {196, 70}, {44, 96}, {120, 22}, {206, 118}};
@@ -878,7 +881,7 @@ void drawDogBox() {
   const uint16_t sky = swap16(SKY), top = swap16(GRASS_TOP), gnd = swap16(GROUND), grass = swap16(GRASS);
   const int g = GROUND_Y - BOX_Y;  // grass line in box rows
   const uint8_t* art = DOG_ANIMS[curAnim].frames + frame * SPRITE_W * SPRITE_H;
-  auto& lcd = M5Dial.Display;
+  auto& lcd = LCD;
   lcd.startWrite();
   for (int y0 = 0; y0 < BOX_H; y0 += STRIP_H) {
     const int rows = min(STRIP_H, BOX_H - y0);
@@ -1042,7 +1045,8 @@ static OverlayState currentOverlay() {
       break;
     case MENU_MIC:
       if (!s.alive) pillClock(s);
-      else if (stMicVolume < 0) pillStatus(s, "no microphone");
+      else if (!haveStats) pillStatus(s, waiting);
+      else if (stMicVolume < 0) pillStatus(s, "no PC mic");
       else {
         snprintf(buf, sizeof(buf), "mic %d%%", stMicVolume);
         pillValue(s, stMicMuted ? "MUTED" : "LIVE", buf, stMicMuted ? RING_BAD : TFT_WHITE);
@@ -1077,12 +1081,12 @@ static OverlayState currentOverlay() {
 }
 
 static void drawDot(const OverlayState& s) {
-  M5Dial.Display.fillCircle(CX, 16, 5, s.alive ? rgb(0, 220, 90) : rgb(220, 60, 60));
+  LCD.fillCircle(CX, 16, 5, s.alive ? rgb(0, 220, 90) : rgb(220, 60, 60));
 }
 
 // One small dot per menu under the link dot; the current one is lit.
 static void drawMenuDots(const OverlayState& s) {
-  auto& lcd = M5Dial.Display;
+  auto& lcd = LCD;
   const int x0 = CX - (MENU_COUNT - 1) * 5;
   lcd.startWrite();
   lcd.fillRect(x0 - 4, MENU_DOTS_Y - 4, (MENU_COUNT - 1) * 10 + 9, 9, SKY);
@@ -1094,7 +1098,7 @@ static void drawMenuDots(const OverlayState& s) {
 }
 
 static void drawMicLabel(const OverlayState& s) {
-  auto& lcd = M5Dial.Display;
+  auto& lcd = LCD;
   lcd.fillRect(CX - 26, MIC_LABEL_Y - 5, 52, 10, SKY);
   if (!s.micOff) return;
   lcd.setFont(&fonts::Font0);
@@ -1105,7 +1109,7 @@ static void drawMicLabel(const OverlayState& s) {
 
 // Whole ring: the value arc and the rest of the track, side by side so nothing is drawn twice.
 static void drawRing(const OverlayState& s) {
-  auto& lcd = M5Dial.Display;
+  auto& lcd = LCD;
   lcd.startWrite();
   if (s.ringVal > 0) {
     lcd.fillArc(CX, CY, RING_OUT, RING_IN, RING_START, volAngle(s.ringVal), s.ringCol);
@@ -1120,8 +1124,8 @@ static void drawRing(const OverlayState& s) {
 static void drawRingDelta(int from, int to, uint16_t col) {
   from = max(from, 0); to = max(to, 0);
   if (from == to) return;
-  if (to > from) M5Dial.Display.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(from), volAngle(to), col);
-  else           M5Dial.Display.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(to), volAngle(from), RING_TRACK);
+  if (to > from) LCD.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(from), volAngle(to), col);
+  else           LCD.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(to), volAngle(from), RING_TRACK);
 }
 
 static void drawPill(const OverlayState& s) {
@@ -1142,7 +1146,7 @@ static void drawPill(const OverlayState& s) {
     pillSpr.setFont(&fonts::Font2);
     pillSpr.drawString(s.small, cx, 33);
   }
-  pillSpr.pushSprite(PILL_X, PILL_Y);
+  pillSpr.pushSprite(&LCD, PILL_X, PILL_Y);
 }
 
 // Bring the overlay up to date, redrawing only what changed. The first call (or a forced one)
@@ -1178,7 +1182,7 @@ static void pollNfc() {
   static uint32_t nextPoll = 0, lastSeenMs = 0;
   static char lastUid[24] = "";
   uint32_t now = millis();
-  if ((int32_t)(now - nextPoll) < 0) return;
+  if (!hw::hasNfc() || (int32_t)(now - nextPoll) < 0) return;
   nextPoll = now + 300;
   auto& rfid = M5Dial.Rfid;
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
@@ -1188,7 +1192,7 @@ static void pollNfc() {
   if (strcmp(uid, lastUid) == 0 && now - lastSeenMs < 3000) { lastSeenMs = now; return; }  // same tap
   strlcpy(lastUid, uid, sizeof(lastUid));
   lastSeenMs = now;
-  M5Dial.Speaker.tone(3800, 40);
+  hw::tone(3800, 40);
   if (pcAlive()) { sendNfc(uid); showPopup("TAG", uid, PILL_EDGE, 2000); }
   else showPopup("TAG", "needs the PC app", PILL_DIM, 2000);
   lastInputMs = now;
@@ -1206,9 +1210,8 @@ void setup() {
   // sendFrame() additionally only writes when the frame fits, so it never waits at all.
   Serial.setTxTimeoutMs(50);
 
-  auto cfg = M5.config();
-  M5Dial.begin(cfg, true, true);  // encoder on, NFC reader on
-  M5Dial.Display.setBrightness(160);
+  hw::begin();  // which board this is, then its screen, knob, button, touch (+ speaker, NFC on the Dial)
+  LCD.setBrightness(160);
 
   // The pill buffer first, while the heap is still in one piece.
   pillSpr.setColorDepth(16);
@@ -1216,19 +1219,19 @@ void setup() {
   for (size_t i = 0; i < sizeof(DOG_PALETTE) / sizeof(DOG_PALETTE[0]) && i < 256; i++)
     dogPal[i] = swap16(DOG_PALETTE[i]);
 
-  snprintf(deviceId, sizeof(deviceId), "m5dial-%012llx", ESP.getEfuseMac());
+  snprintf(deviceId, sizeof(deviceId), "%s-%012llx", hw::boardId(), ESP.getEfuseMac());
   loadPrefs();
-  if (prefsData.bleOn) bleBegin("M5 Dial");
+  if (prefsData.bleOn) bleBegin(hw::btName());
   netBegin(FW_VERSION, deviceId);
   netSetConfig(netCfg);
 
-  lastEnc = M5Dial.Encoder.read();
+  lastEnc = hw::encoderRead();
   lastInputMs = animSince = millis();
   // Hello is sent from loop() once a host connects, and in reply to the app's Probe.
 }
 
 void loop() {
-  M5Dial.update();
+  hw::update();
   pumpRx();
 
   // Announce to the PC once a host is connected (sendFrame no-ops until then, so this never blocks).
@@ -1238,7 +1241,7 @@ void loop() {
   if (fwActive && millis() - fwLastMs > 15000) { Update.abort(); fwActive = false; dirty = true; }
 
   // Knob -> rotary event (net detents since last report).
-  long enc = M5Dial.Encoder.read();
+  long enc = hw::encoderRead();
   long steps = (enc - lastEnc) / 4;  // one detent = 4 counts
   if (steps != 0) {
     lastEnc += steps * 4;
@@ -1270,7 +1273,7 @@ void loop() {
         break;
     }
     sendRotary((int)steps, enc / 4);
-    M5Dial.Speaker.tone(6000, 6);
+    hw::tone(6000, 6);
     if (menu == MENU_VOLUME) volShowUntil = millis() + VOL_POPUP_MS;  // show the level now; the PC's update follows
     menuShowUntil = 0;  // turning means you've found the menu: show its value
     dirty = true;
@@ -1278,11 +1281,11 @@ void loop() {
 
   // Button -> short / long. Long press opens the companion's settings from any menu. A short
   // press answers whatever is asking first: a friend's page, then a pet reminder.
-  if (M5Dial.BtnA.wasPressed()) btnDownMs = millis();
-  if (M5Dial.BtnA.wasReleased()) {
+  if (hw::btnPressed()) btnDownMs = millis();
+  if (hw::btnReleased()) {
     clearMissed();
     bool isLong = (millis() - btnDownMs) >= 600;
-    M5Dial.Speaker.tone(3200, 20);
+    hw::tone(3200, 20);
     if (!isLong && popupShowing() && popup.kind == POP_PAGE) {
       netSendPage("ok");
       pendingPage[0] = 0;
@@ -1311,7 +1314,7 @@ void loop() {
   }
 
   // Touch -> tap (pet the dog) or a left/right swipe (next / previous menu).
-  auto tp = M5Dial.Touch.getDetail();
+  auto tp = hw::touch();
   if (tp.wasPressed()) { tStartX = tp.x; tStartY = tp.y; }
   if (tp.wasReleased()) {
     clearMissed();
@@ -1323,7 +1326,7 @@ void loop() {
         launchFlashUntil = 0;
         if (popupShowing() && popup.kind == POP_PAGE) pendingPage[0] = 0;  // seen it: not "missed"
         popup.until = 0;
-        M5Dial.Speaker.tone(4500, 12);
+        hw::tone(4500, 12);
         char msg[24]; snprintf(msg, sizeof(msg), "menu: %s", MENU_NAMES[menu]);
         sendLog("info", msg);
         lastInputMs = millis();

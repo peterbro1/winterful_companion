@@ -19,3 +19,6 @@ obj/
 # Old sketch backups
 *.ino.before-*
 .theia/
+
+# Flash dumps of boards before reflashing (vendor firmware)
+backups/

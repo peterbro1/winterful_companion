@@ -16,7 +16,8 @@ permissions:
   contents: write
 
 env:
-  FQBN: esp32:esp32:m5stack_dial:PartitionScheme=default_8MB,FlashSize=8M
+  # One build for both the M5 Dial and the CrowPanel (the firmware detects the board at startup).
+  FQBN: esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,CDCOnBoot=cdc,USBMode=hwcdc
   ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
 
 jobs:

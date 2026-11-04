@@ -1,8 +1,13 @@
 # M5 Dial dog companion
 
-A pixel-art dog that lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) and
-doubles as a desk controller for Windows: volume and mic knob, media keys, app launcher, a clock
-with weather, a friend pager, and a pet that reminds you to stand up and drink water.
+A pixel-art dog that lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) (or an
+Elecrow CrowPanel 1.28" rotary display) and doubles as a desk controller for Windows: volume and
+mic knob, media keys, app launcher, a clock with weather, a friend pager, and a pet that reminds you
+to stand up and drink water.
+
+The same firmware runs on both boards and works out at startup which one it's on
+([`board.h`](M5DialStarter/board.h)), so every feature lands on both. The CrowPanel has no speaker or
+NFC reader: there the dog is silent and NFC tags are skipped.
 
 | Folder | What it is |
 |---|---|
@@ -51,6 +56,7 @@ GitHub Pages set to deploy from GitHub Actions.
 ## Building locally
 
 - Firmware: Arduino IDE or `arduino-cli` with the esp32 core 3.3.12 and the M5Dial library, board
-  `esp32:esp32:m5stack_dial` with **Flash Size 8MB** and **Partition Scheme "8M with spiffs"**
-  (two app slots, needed for updates).
+  **ESP32S3 Dev Module** with **Flash Size 8MB**, **Partition Scheme "8M with spiffs"** (two app
+  slots, needed for updates), **USB CDC On Boot: Enabled** and PSRAM disabled — one build for both
+  boards: `esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,CDCOnBoot=cdc,USBMode=hwcdc`.
 - App: .NET 8 SDK, `dotnet publish ESP32Companion -c Release -o publish`.
