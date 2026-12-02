@@ -48,7 +48,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         var svc = new CompanionService(config);
         svc.Log += AppLog.Write;
-        svc.StatusChanged += s => AppLog.Write($"[link] {s}");
+        svc.StatusChanged += AppLog.WriteLinkStatus;
         svc.DialStatusChanged += () => AppLog.Write($"[dial] {svc.DialStatusText}");
         svc.StatusChanged += s => RunOnUi(() => { _icon.Text = Truncate($"ESP32 Companion — {s}", 63); });
         svc.Notification += (t, m) => RunOnUi(() => _icon.ShowBalloonTip(3000, t, m, ToolTipIcon.Info));
