@@ -4,7 +4,7 @@ namespace ESP32Companion.Monitoring;
 
 /// <summary>
 /// How long the user has been away from the keyboard and mouse (Win32 <c>GetLastInputInfo</c>).
-/// The Dial's pet uses it to tell work from breaks.
+/// The Dial's dog uses it to doze off while you're away.
 /// </summary>
 public static class IdleTime
 {

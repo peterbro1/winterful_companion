@@ -1,4 +1,4 @@
-// M5Stack Dial - Pixel-dog desk pet + desktop-companion link
+// M5Stack Dial - Pixel-dog desk buddy + desktop-companion link
 //
 // A pixel-art retriever (the original art in ../DogPixel/art, animated by DogPixel/tools/animate_art.py)
 // lives on the dial and reacts to your PC and to you. On top, the dial shows what the desktop
@@ -13,13 +13,12 @@
 //     MEDIA    knob: next / prev track  press: play / pause         pill: what's playing
 //     LAUNCH   knob: pick a shortcut    press: open it on the PC    (shortcuts set in the app's Settings)
 //     FRIENDS  knob: scroll who's online / server status            press: page your group "wanna play?"
-//     DOG      knob: next / prev pose   press: pet the dog          ring: how happy the dog is
-//   Long press (any menu): open the companion's Settings.   Tap: pet the dog.
+//     DOG      knob: next / prev pose   press: the dog wags (and the press goes to the PC)
+//   Long press (any menu): open the companion's Settings.   Tap: the dog wags.
 //   Each menu can be switched off in the app's Settings (Dog & Dial > Screens).
 //   With the PC app closed, Volume and Media drive any paired Bluetooth device instead ("M5 Dial").
 //
-//   The pet: after an hour of PC use without a break the dog paces and asks you to stand up; every
-//   90 minutes it asks for water. Press when done; taking breaks and petting it keep it happy.
+//   The dog sits, walks, runs and sleeps with the PC's CPU load, idle time and the time of night.
 //   A page from a friend takes over the whole screen, whatever menu is up; press to answer
 //   "I'm in", swipe or tap to dismiss it.
 //
@@ -152,26 +151,21 @@ struct PageAlert {
 };
 PageAlert pageAlert;
 
-// Settings kept in flash (the network ones live in NetConfig, see net.h).
+// Settings kept in flash (the network ones live in NetConfig, see net.h). Saved as one blob and only
+// read back when the stored size matches, so the layout stays byte-identical to older firmware: the
+// reserved fields once held settings that are gone and are never read.
 struct DialPrefs {
-  bool     petOn = true;
-  uint16_t standMin = 60, waterMin = 90;
+  bool     reserved0 = true;
+  uint16_t reserved1 = 60, reserved2 = 90;
   bool     bleOn = true;
   int16_t  utcOffsetMin = 0;    // the PC's, for the clock before the weather service reports one
-  uint8_t  happiness = 70;
+  uint8_t  reserved3 = 70;
   int8_t   quietFrom = 23, quietTo = 7;  // no beeps between these hours (-1 = off)
 };
 DialPrefs prefsData;
 NetConfig netCfg;
 NetStatus netSt;
 Preferences prefs;
-
-// The pet's reminders (see petUpdate). Times are of PC activity, not wall time.
-enum PetAlert : uint8_t { ALERT_NONE, ALERT_STAND, ALERT_WATER };
-PetAlert petAlert = ALERT_NONE;
-uint32_t petActiveMs = 0, petWaterMs = 0, petLastTick = 0;
-uint32_t petAlertSince = 0, petLastNag = 0, petLastPenalty = 0, petLastPetted = 0, petLastSaved = 0;
-bool     petOnBreak = false, petWelcome = false;
 
 // Firmware update over USB (MSG_FW_*).
 bool     fwActive = false;
@@ -454,7 +448,7 @@ static bool localTime(struct tm& out) {
   return true;
 }
 
-// Quiet hours (from the app; default 11 pm to 7 am): no beeps for pages and reminders.
+// Quiet hours (from the app; default 11 pm to 7 am): no beeps for pages or friends coming online.
 // The knob's own clicks still sound, since someone is using it.
 static bool quietNow() {
   struct tm t;
@@ -506,9 +500,6 @@ static void applySettings() {
   DialPrefs p;
   memcpy(&p, &prefsData, sizeof(p));  // byte copies, so the memcmp below never sees stray padding
   if (jGetNum("utcOffset", v)) p.utcOffsetMin = (int16_t)v;
-  jGetBool("petOn", p.petOn);
-  if (jGetNum("stand", v)) p.standMin = (uint16_t)constrain((int)v, 10, 600);
-  if (jGetNum("water", v)) p.waterMin = (uint16_t)constrain((int)v, 10, 600);
   jGetBool("bleOn", p.bleOn);
   if (jGetNum("quietFrom", v)) p.quietFrom = (int8_t)constrain((int)v, -1, 23);
   if (jGetNum("quietTo", v)) p.quietTo = (int8_t)constrain((int)v, -1, 23);
@@ -565,85 +556,6 @@ static void applyFriends() {
     notifyTone(2600, 60);
   }
   dirty = true;
-}
-
-// ---- the pet -------------------------------------------------------------------------------
-// Driven by the PC's idle time (Stats.idleSec): minutes of use without a 5-minute break call for a
-// stretch, and use time since the last drink calls for water. Breaks, answered reminders and
-// petting make it happier; ignored reminders make it sadder.
-static void petHappy(int delta) {
-  prefsData.happiness = (uint8_t)constrain((int)prefsData.happiness + delta, 0, 100);
-  if (millis() - petLastSaved > 10UL * 60 * 1000 || delta >= 5) { savePrefs(); petLastSaved = millis(); }
-  if (menu == MENU_DOG) dirty = true;
-}
-
-static void petRaise(PetAlert a) {
-  petAlert = a;
-  petAlertSince = petLastNag = petLastPenalty = millis();
-  notifyTone(2200, 120);
-  if (!quietNow()) react(ANIM_WAG, 2500);
-  sendLog("info", a == ALERT_STAND ? "pet: time to stand up" : "pet: time for water");
-  dirty = true;
-}
-
-static void petClear() {
-  petAlert = ALERT_NONE;
-  dirty = true;
-}
-
-static void petUpdate(int idleSec) {
-  if (!prefsData.petOn || idleSec < 0) return;
-  uint32_t now = millis();
-  uint32_t dt = petLastTick ? min<uint32_t>(now - petLastTick, 5000) : 0;
-  petLastTick = now;
-
-  if (idleSec < 60) {  // using the PC
-    if (petOnBreak) {
-      petOnBreak = false;
-      if (petWelcome) { react(ANIM_WAG, 4000); showPopup("Hi!", "welcome back", rgb(120, 230, 120), 4000); }
-      petWelcome = false;
-    }
-    petActiveMs += dt;
-    petWaterMs += dt;
-  }
-  if (idleSec >= 300 && !petOnBreak) {  // a real break
-    petOnBreak = true;
-    petWelcome = petActiveMs >= 20UL * 60 * 1000;
-    if (petWelcome) petHappy(+10);
-    petActiveMs = 0;
-    if (petAlert == ALERT_STAND) petClear();
-  }
-  if (idleSec >= 120 && petAlert == ALERT_STAND) {  // stood up
-    petClear();
-    petActiveMs = 0;
-    petHappy(+5);
-  }
-  if (petAlert == ALERT_NONE) {
-    if (petActiveMs >= prefsData.standMin * 60000UL) petRaise(ALERT_STAND);
-    else if (petWaterMs >= prefsData.waterMin * 60000UL) petRaise(ALERT_WATER);
-  }
-}
-
-// Nag every 5 minutes while a reminder is up; every 15 minutes ignored costs some happiness.
-static void petTick() {
-  if (petAlert == ALERT_NONE) return;
-  uint32_t now = millis();
-  if (!pcAlive()) { petClear(); return; }
-  if (now - petLastNag > 5UL * 60 * 1000) {
-    petLastNag = now;
-    notifyTone(2200, 120);
-    if (!quietNow()) react(ANIM_WAG, 2000);
-  }
-  if (now - petLastPenalty > 15UL * 60 * 1000) { petLastPenalty = now; petHappy(-5); }
-}
-
-static void petAcknowledge() {
-  if (petAlert == ALERT_STAND) petActiveMs = 0;
-  else petWaterMs = 0;
-  petClear();
-  petHappy(+5);
-  react(ANIM_WAG, 3000);
-  showPopup("Thanks!", "good human", rgb(120, 230, 120), 2500);
 }
 
 // ---- firmware update over USB ----------------------------------------------------------------
@@ -723,7 +635,6 @@ static void handleMessage(uint8_t type, const uint8_t* payload, uint16_t len) {
       stMicVolume = jGetNum("micVolume", v) ? constrain((int)v, 0, 100) : -1;
       stMicMuted = jGetBool("micMuted");
       stIdleSec = jGetNum("idleSec", v) ? (int)v : -1;
-      petUpdate(stIdleSec);
       haveStats = true; lastPcMs = millis(); dirty = true;
     } break;
     case MSG_DISPLAY: {
@@ -814,7 +725,6 @@ static void sendStatus(bool force) {
 static DogAnimId chooseAnim(uint32_t now) {
   if (now < reactUntil) return reactAnim;
   if (now < poseUntil) return POSE_CYCLE[poseIdx];
-  if (petAlert == ALERT_STAND) return ANIM_WALK;  // pacing: time to get up
   if (now - lastInputMs > IDLE_SLEEP_MS && !pcAlive()) return ANIM_SLEEP;
   if (!pcAlive()) {
     struct tm t;
@@ -1113,16 +1023,12 @@ static OverlayState currentOverlay() {
       s.ringVal = friendCount > 0 ? (friendSel + 1) * 100 / friendCount : -1;
       s.ringCol = friendsOnline > 0 ? RING_GOOD : RING_MUTED;
       break;
-    case MENU_DOG:
-      if (prefsData.petOn) {
-        s.ringVal = prefsData.happiness;
-        s.ringCol = prefsData.happiness >= 60 ? RING_GOOD : prefsData.happiness >= 30 ? RING_WARN : RING_BAD;
-      }
+    default:  // Media and Dog have no gauge
       break;
   }
 
   // Pill, most urgent first: an update in progress, the menu's name right after a swipe, a popup,
-  // a pet reminder, then the menu's own value.
+  // a missed page, then the menu's own value.
   int updating = fwActive ? (int)(fwNext * 100 / max<uint32_t>(fwSize, 1)) : netSt.otaProgress;
   if (updating >= 0) {
     snprintf(buf, sizeof(buf), "%d%%", updating);
@@ -1138,11 +1044,6 @@ static OverlayState currentOverlay() {
   }
   if (popupShowing()) {
     pillValue(s, popup.big, popup.small, popup.col);
-    return s;
-  }
-  if (petAlert != ALERT_NONE) {
-    pillValue(s, petAlert == ALERT_STAND ? "Stand up" : "Water!", "press when done", PILL_ALERT);
-    s.edgeCol = PILL_ALERT;
     return s;
   }
   if (missed.count) {  // until the Dial is next touched
@@ -1199,9 +1100,7 @@ static OverlayState currentOverlay() {
       else pillStatus(s, "set up in app");
       break;
     case MENU_DOG:
-      if (prefsData.petOn) snprintf(buf, sizeof(buf), "happy %d%%", prefsData.happiness);
-      else strlcpy(buf, "dog", sizeof(buf));
-      pillValue(s, DOG_ANIMS[curAnim].name, buf);
+      pillValue(s, DOG_ANIMS[curAnim].name, "turn: pose");
       break;
   }
   return s;
@@ -1442,7 +1341,7 @@ void loop() {
   }
 
   // Button -> short / long. Long press opens the companion's settings from any menu. A short
-  // press answers whatever is asking first: a friend's page, then a pet reminder.
+  // press answers a friend's page if one is up; otherwise it goes to the PC and the current menu.
   if (hw::btnPressed()) btnDownMs = millis();
   if (hw::btnReleased()) {
     clearMissed();
@@ -1457,15 +1356,9 @@ void loop() {
       }
       pendingPage[0] = 0;
       closePage();
-    } else if (!isLong && petAlert != ALERT_NONE) {
-      petAcknowledge();
     } else {
       sendButton(isLong ? "long" : "short");
       react(ANIM_WAG, 1600);
-      if (!isLong && menu == MENU_DOG && prefsData.petOn && millis() - petLastPetted > 30000) {
-        petLastPetted = millis();  // pressing on the Dog menu pets it, like a tap
-        petHappy(+1);
-      }
       if (!isLong) {
         const bool viaBt = !pcAlive() && prefsData.bleOn && bleConnected();
         if (menu == MENU_LAUNCH && shortcutCount > 0) { launchFlashUntil = millis() + 1000; menuShowUntil = 0; dirty = true; }
@@ -1482,7 +1375,7 @@ void loop() {
     }
   }
 
-  // Touch -> tap (pet the dog) or a left/right swipe (next / previous menu).
+  // Touch -> tap (the dog wags; the tap goes to the PC) or a left/right swipe (next / previous menu).
   auto tp = hw::touch();
   if (tp.wasPressed()) { tStartX = tp.x; tStartY = tp.y; }
   if (tp.wasReleased() && pageAlert.on) {  // a tap or swipe over a page dismisses it (seen, not missed)
@@ -1506,12 +1399,10 @@ void loop() {
     } else {
       sendTouchTap(tp.x, tp.y);
       react(ANIM_WAG, 2000);
-      if (prefsData.petOn && millis() - petLastPetted > 30000) { petLastPetted = millis(); petHappy(+1); }
     }
   }
 
   pollNfc();
-  petTick();
 
   // Pages from friends (over Wi-Fi): full screen, whatever menu is up.
   Page page;
@@ -1565,7 +1456,7 @@ void loop() {
   bool alive = pcAlive();
   if (alive != wasAlive) {
     wasAlive = alive;
-    if (!alive) { haveStats = false; stIdleSec = -1; petLastTick = 0; }
+    if (!alive) { haveStats = false; stIdleSec = -1; }
     else sendStatus(true);
     dirty = true;
   }

@@ -12,7 +12,7 @@ namespace ESP32Companion.UI;
 
 /// <summary>
 /// Settings window. Tabs with plain fields for what people actually change (Wi-Fi, weather city,
-/// pager, the dog's reminders, Steam friends, shortcuts, NFC tags, updates), and an Advanced tab with
+/// pager, the Dial's screens and quiet hours, Steam friends, shortcuts, NFC tags, updates), and an Advanced tab with
 /// a PropertyGrid over the whole <see cref="AppConfig"/> (serial, monitoring, bindings, ...).
 /// Edits apply to a clone; the fields and the grid are synced when you switch tabs, and
 /// <b>Save</b> raises <see cref="Saved"/>.
@@ -43,9 +43,6 @@ public sealed class ConfigForm : Form
     private readonly Label _pagerTest = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
 
     // Dog & Dial
-    private readonly CheckBox _petOn = new() { Text = "Stand-up and water reminders", AutoSize = true };
-    private readonly NumericUpDown _stand = Minutes();
-    private readonly NumericUpDown _water = Minutes();
     private readonly CheckBox _quiet = new() { Text = "Quiet hours: no beeps", AutoSize = true };
     private readonly NumericUpDown _quietFrom = Hour(), _quietTo = Hour();
     private readonly CheckBox _bluetooth = new() { Text = "Bluetooth media remote when this app isn't running", AutoSize = true };
@@ -186,16 +183,11 @@ public sealed class ConfigForm : Form
         var screens = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 6) };
         screens.Controls.AddRange(_screens);
         t.Add(screens);
-        t.Section("Reminders");
-        t.Add(_petOn);
-        t.Row("Stand up after", _stand, new Label { Text = "minutes at the PC", AutoSize = true, Anchor = AnchorStyles.Left });
-        t.Row("Drink water every", _water, new Label { Text = "minutes at the PC", AutoSize = true, Anchor = AnchorStyles.Left });
-        t.Hint("Press the knob when the dog asks to say it's done. Breaks and petting (tap the screen) keep it happy.");
         t.Section("Quiet hours");
         t.Add(_quiet);
         t.Row("From", _quietFrom, new Label { Text = ":00   to", AutoSize = true, Anchor = AnchorStyles.Left }, _quietTo,
               new Label { Text = ":00", AutoSize = true, Anchor = AnchorStyles.Left });
-        t.Hint("Pages and reminders still show on the screen, silently; a page nobody answered stays on the Dial " +
+        t.Hint("Pages still show on the screen, silently; a page nobody answered stays on the Dial " +
                "as \"paged at ...\" until you touch it.");
         t.Section("Bluetooth");
         t.Add(_bluetooth);
@@ -274,13 +266,10 @@ public sealed class ConfigForm : Form
         bool[] screens = { c.Screens.Clock, c.Screens.Volume, c.Screens.Mic, c.Screens.Media, c.Screens.Launch, c.Screens.Friends, c.Screens.Dog };
         for (int i = 0; i < _screens.Length; i++) _screens[i].Checked = screens[i];
 
-        _petOn.Checked = c.Pet.Enabled;
-        _stand.Value = Math.Clamp(c.Pet.StandUpMinutes, (int)_stand.Minimum, (int)_stand.Maximum);
-        _water.Value = Math.Clamp(c.Pet.WaterMinutes, (int)_water.Minimum, (int)_water.Maximum);
         _bluetooth.Checked = c.Bluetooth.Enabled;
-        _quiet.Checked = c.Pet.QuietHours;
-        _quietFrom.Value = Math.Clamp(c.Pet.QuietFrom, 0, 23);
-        _quietTo.Value = Math.Clamp(c.Pet.QuietTo, 0, 23);
+        _quiet.Checked = c.QuietHours.Enabled;
+        _quietFrom.Value = Math.Clamp(c.QuietHours.From, 0, 23);
+        _quietTo.Value = Math.Clamp(c.QuietHours.To, 0, 23);
 
         _steamKey.Text = c.Friends.SteamApiKey;
         _steamId.Text = c.Friends.SteamId;
@@ -329,13 +318,10 @@ public sealed class ConfigForm : Form
         c.Screens.Friends = _screens[5].Checked;
         c.Screens.Dog = _screens[6].Checked;
 
-        c.Pet.Enabled = _petOn.Checked;
-        c.Pet.StandUpMinutes = (int)_stand.Value;
-        c.Pet.WaterMinutes = (int)_water.Value;
         c.Bluetooth.Enabled = _bluetooth.Checked;
-        c.Pet.QuietHours = _quiet.Checked;
-        c.Pet.QuietFrom = (int)_quietFrom.Value;
-        c.Pet.QuietTo = (int)_quietTo.Value;
+        c.QuietHours.Enabled = _quiet.Checked;
+        c.QuietHours.From = (int)_quietFrom.Value;
+        c.QuietHours.To = (int)_quietTo.Value;
 
         c.Friends.SteamApiKey = _steamKey.Text.Trim();
         c.Friends.SteamId = _steamId.Text.Trim();
@@ -599,8 +585,6 @@ public sealed class ConfigForm : Form
     private static TextBox Field(bool password = false) => new() { Width = 260, UseSystemPasswordChar = password };
 
     private static NumericUpDown Hour() => new() { Minimum = 0, Maximum = 23, Width = 56 };
-
-    private static NumericUpDown Minutes() => new() { Minimum = 10, Maximum = 600, Increment = 5, Width = 80 };
 
     private static DataGridView Grid() => new()
     {

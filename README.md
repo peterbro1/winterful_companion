@@ -2,8 +2,8 @@
 
 A pixel-art dog that lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) (or an
 Elecrow CrowPanel 1.28" rotary display) and doubles as a desk controller for Windows: volume and
-mic knob, media keys, app launcher, a clock with weather, a friend pager, and a pet that reminds you
-to stand up and drink water.
+mic knob, media keys, app launcher, a clock with weather and a friend pager. The dog sits, walks,
+runs and naps along with what your PC is doing.
 
 The same firmware runs on both boards and works out at startup which one it's on
 ([`board.h`](M5DialStarter/board.h)), so every feature lands on both. The CrowPanel has no speaker or
@@ -39,9 +39,9 @@ Swipe left or right to switch menus; turn the knob and press it to use one.
 | Media | next / previous track | play / pause |
 | Launch | pick a shortcut | open it |
 | Friends | who's online, game servers | page your group "wanna play?" |
-| Dog | change pose | pet the dog |
+| Dog | change pose | the dog wags |
 
-Hold the button to open the app's Settings; tap the screen to pet the dog. Switch screens you
+Hold the button to open the app's Settings; tap the screen and the dog wags. Switch screens you
 don't use off in Settings → Dog & Dial. A page from a friend takes over the whole screen whatever
 menu is up: press to answer "I'm in", swipe to dismiss. With the app closed,
 Volume and Media control any device the Dial is paired with over Bluetooth ("M5 Dial"). Tap an NFC
