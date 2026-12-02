@@ -109,7 +109,7 @@ last keyboard/mouse input on the PC; the dog dozes off when you've been away a w
   "bleOn":true,                                   // Bluetooth media remote when the app isn't connected
   "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps for pages (-1 = off)
   "menus":127,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends, dog
-  "ledOn":true, "ledBright":40,                   // CrowPanel LEDs on/off + brightness 1-100 % (fw > 1.4.3; M5 Dial ignores)
+  "ledOn":true, "ledBright":40,                   // CrowPanel LEDs on/off + brightness 1-100 % (fw 1.4.4+; M5 Dial ignores)
   "otaUrl":"https://.../manifest.json" }          // empty = no online update check
 ```
 

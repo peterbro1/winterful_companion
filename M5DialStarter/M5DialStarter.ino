@@ -38,7 +38,7 @@
 #include "net.h"
 #include "blehid.h"
 
-#define FW_VERSION "1.4.3"
+#define FW_VERSION "1.4.4"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
