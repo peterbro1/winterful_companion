@@ -15,17 +15,18 @@ permissions:
   pages: write
   id-token: write
 
+# Like GitHub's own Pages template: never cancel a deployment halfway through.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
+# Two jobs, as in GitHub's template: the deploy job only starts once the build job (and with it the
+# artifact upload) has finished. With both in one job, deploy-pages sometimes asked for the artifact
+# before it was registered and failed with "No artifacts named github-pages were found".
 jobs:
-  web-installer:
+  build:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,5 +46,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
