@@ -171,6 +171,13 @@ Preferences prefs;
 bool     fwActive = false;
 uint32_t fwSize = 0, fwNext = 0, fwLastMs = 0;
 
+// The CrowPanel's LEDs (see updateLeds), from the app's Settings; kept in flash under "ledOn" and
+// "ledBright" (not in DialPrefs, so its size, and everyone's saved prefs, stay as they are).
+bool     ledOn = true;
+uint8_t  ledBright = 40;        // 1-100 %
+constexpr uint32_t LED_GREEN = 0x00FF30, LED_GOLD = 0xFFB000, LED_AMBER = 0xFF5A00,
+                   LED_BLUE = 0x0050FF, LED_TAP = 0xFFD0A0;
+
 // What the screen's overlay currently shows (see updateOverlay). Defined up here, before any
 // function, because the Arduino build inserts auto-generated prototypes above the first function.
 struct OverlayState {
@@ -419,6 +426,7 @@ static void showPage(const char* from, bool play) {
   pageAlert.until = pageAlert.since + (play ? 30000 : 6000);
   pageAlert.on = true;
   pageAlert.drawn = false;
+  if (!play) hw::ledsFlash(LED_GOLD, 1500, 3, 255);  // a friend's "I'm in": a short gold flash
 }
 static void closePage() {
   if (!pageAlert.on) return;
@@ -476,6 +484,27 @@ static void clearMissed() {
   if (missed.count) { missed.count = 0; dirty = true; }
 }
 
+// ---- CrowPanel LEDs ------------------------------------------------------------------------
+// Notification lights only, off when nothing is happening (no-ops on the Dial, which has none).
+// Quiet hours keep them, dimmed, in place of the beeps.
+static void ledsApplyLevel() {
+  const int pct = !ledOn ? 0 : quietNow() ? min<int>(ledBright, 8) : ledBright;
+  hw::ledsLevel(pct ? (uint8_t)max(1, pct * 255 / 100) : 0);
+}
+// Most important first: an update installing (blue progress), a "wanna play?" page on screen (green
+// chase), a page nobody answered (slow dim amber breathing until the Dial is next touched). A knob
+// press gives a brief dim blink over whatever is showing (not over an update's progress).
+static void updateLeds() {
+  if (!hw::hasLeds()) return;
+  if (hw::btnPressed()) hw::ledsFlash(LED_TAP, 180, 1, 60);
+  const int updating = fwActive ? (int)(fwNext * 100 / max<uint32_t>(fwSize, 1)) : netSt.otaProgress;
+  if (updating >= 0)                       hw::ledsEffect(hw::LEDS_FILL, LED_BLUE, (uint8_t)min(updating, 100));
+  else if (pageAlert.on && pageAlert.play) hw::ledsEffect(hw::LEDS_CHASE, LED_GREEN);
+  else if (missed.count)                   hw::ledsEffect(hw::LEDS_BREATHE, LED_AMBER, 110);
+  else                                     hw::ledsEffect(hw::LEDS_OFF);
+  hw::ledsUpdate();
+}
+
 // ---- settings in flash ---------------------------------------------------------------------
 static void loadPrefs() {
   prefs.begin("dial", false);
@@ -485,6 +514,8 @@ static void loadPrefs() {
   menuMask = prefs.getUChar("menus", ALL_MENUS) & ALL_MENUS;
   if (!menuMask) menuMask = ALL_MENUS;
   if (!menuOn(menu)) menu = nextMenu(menu, 1);
+  ledOn = prefs.getBool("ledOn", true);
+  ledBright = constrain(prefs.getUChar("ledBright", 40), 1, 100);
 }
 static void savePrefs() { prefs.putBytes("prefs", &prefsData, sizeof(DialPrefs)); }
 
@@ -514,6 +545,15 @@ static void applySettings() {
       if (!menuOn(menu)) { menu = nextMenu(menu, 1); menuShowUntil = 0; }
     }
   }
+
+  bool lOn = ledOn;
+  jGetBool("ledOn", lOn);
+  if (lOn != ledOn) { ledOn = lOn; prefs.putBool("ledOn", lOn); }
+  if (jGetNum("ledBright", v)) {
+    uint8_t b = (uint8_t)constrain((int)v, 1, 100);
+    if (b != ledBright) { ledBright = b; prefs.putUChar("ledBright", b); }
+  }
+  ledsApplyLevel();
 
   NetConfig n;
   memcpy(&n, &netCfg, sizeof(n));
@@ -1438,6 +1478,7 @@ void loop() {
     netGetStatus(netSt);
     sendStatus(false);
     netAllowOta(!pcAlive() && !fwActive && millis() - lastInputMs > 5UL * 60 * 1000);
+    ledsApplyLevel();  // quiet hours dim the LEDs
     dirty = true;
 
     static uint32_t nextHeapLog = 10000;  // memory headroom, for the app's log (HTTPS needs ~40 KB)
@@ -1485,6 +1526,7 @@ void loop() {
     if (curAnim == ANIM_WALK) grassScroll += SCALE;
     newFrame = true;
   }
+  updateLeds();
 
   // A page owns the whole screen while it's up. Otherwise: the overlay only when something it shows
   // may have changed, the dog box only on its own frames.

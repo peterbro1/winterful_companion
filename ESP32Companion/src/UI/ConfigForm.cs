@@ -48,6 +48,8 @@ public sealed class ConfigForm : Form
     private readonly CheckBox _bluetooth = new() { Text = "Bluetooth media remote when this app isn't running", AutoSize = true };
     private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Dog" };
     private readonly CheckBox[] _screens = ScreenNames.Select(n => new CheckBox { Text = n, AutoSize = true }).ToArray();
+    private readonly CheckBox _ledsOn = new() { Text = "LEDs on", AutoSize = true };
+    private readonly NumericUpDown _ledBright = new() { Minimum = 1, Maximum = 100, Increment = 5, Width = 56 };
 
     // Friends
     private readonly TextBox _steamKey = Field(password: true);
@@ -193,6 +195,12 @@ public sealed class ConfigForm : Form
         t.Add(_bluetooth);
         t.Hint("Pair \"M5 Dial\" (a CrowPanel shows up as \"Dog Dial\") from a laptop, Mac or phone; Volume and Media " +
                "then control it whenever this app isn't connected.");
+        t.Section("LEDs");
+        t.Add(_ledsOn);
+        t.Row("Brightness", _ledBright, new Label { Text = "%", AutoSize = true, Anchor = AnchorStyles.Left });
+        t.Hint("Only the CrowPanel has LEDs (the M5 Dial has none). They stay off unless something needs you: " +
+               "green while a friend's page is up, a gold flash when a friend is in, slow amber for a page you " +
+               "missed, blue while an update installs. Dimmer in quiet hours.");
         return t.Tab;
     }
 
@@ -265,6 +273,8 @@ public sealed class ConfigForm : Form
 
         bool[] screens = { c.Screens.Clock, c.Screens.Volume, c.Screens.Mic, c.Screens.Media, c.Screens.Launch, c.Screens.Friends, c.Screens.Dog };
         for (int i = 0; i < _screens.Length; i++) _screens[i].Checked = screens[i];
+        _ledsOn.Checked = c.Leds.Enabled;
+        _ledBright.Value = Math.Clamp(c.Leds.Brightness, 1, 100);
 
         _bluetooth.Checked = c.Bluetooth.Enabled;
         _quiet.Checked = c.QuietHours.Enabled;
@@ -317,6 +327,8 @@ public sealed class ConfigForm : Form
         c.Screens.Launch = _screens[4].Checked;
         c.Screens.Friends = _screens[5].Checked;
         c.Screens.Dog = _screens[6].Checked;
+        c.Leds.Enabled = _ledsOn.Checked;
+        c.Leds.Brightness = (int)_ledBright.Value;
 
         c.Bluetooth.Enabled = _bluetooth.Checked;
         c.QuietHours.Enabled = _quiet.Checked;

@@ -104,6 +104,8 @@ All in Settings; the app sends them to the Dial when it connects (and whenever y
   secret) and the **Name** they see.
 - **QuietHours** — hours when the Dial doesn't beep for pages (they still show on screen).
 - **Bluetooth** — the Dial pairs as a Bluetooth media remote whenever this app isn't connected.
+- **Leds** (Dog & Dial → LEDs) — the CrowPanel's five RGB LEDs on/off and their brightness
+  (1-100 %); sent as `ledOn` / `ledBright`. The M5 Dial has no LEDs and ignores them.
 - **Friends** — a free Steam Web API key + your 64-bit Steam ID, and any game **Servers**
   (`minecraft` or `source`, host, port).
 - **NfcTags** — tap an unknown tag on the Dial and it appears here as "New tag"; set its Target.

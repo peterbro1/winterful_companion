@@ -210,6 +210,8 @@ public sealed class CompanionService : IDisposable
             QuietFrom = Config.QuietHours.Enabled ? Math.Clamp(Config.QuietHours.From, 0, 23) : -1,
             QuietTo = Config.QuietHours.Enabled ? Math.Clamp(Config.QuietHours.To, 0, 23) : -1,
             Menus = Config.Screens.Mask(),
+            LedOn = Config.Leds.Enabled,
+            LedBright = Math.Clamp(Config.Leds.Brightness, 1, 100),
             OtaUrl = repo.Length > 0
                 ? $"https://github.com/{repo}/releases/latest/download/manifest.json"
                 : Config.Firmware.ManifestUrl.Trim(),

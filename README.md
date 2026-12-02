@@ -47,6 +47,14 @@ menu is up: press to answer "I'm in", swipe to dismiss. With the app closed,
 Volume and Media control any device the Dial is paired with over Bluetooth ("M5 Dial"). Tap an NFC
 tag on the Dial to open whatever you've assigned to it in Settings.
 
+The CrowPanel's five RGB LEDs (along its bottom edge) are its notification lights, since it has no
+speaker; they stay off unless something needs you. Green chasing while a friend's "wanna play?"
+page is up, a short gold flash when a friend answers "I'm in", a slow dim amber breathe for a page
+you missed (until you next touch the dial), and a blue bar filling up while an update installs.
+Pressing the knob gives a brief dim blink. Switch them off or set their brightness in Settings →
+Dog & Dial → LEDs (sent as `ledOn` / `ledBright`); in quiet hours they're dimmed. The M5 Dial has
+no LEDs.
+
 ## Releasing
 
 Bump `FW_VERSION` in `M5DialStarter/M5DialStarter.ino` and `<Version>` in

@@ -109,6 +109,7 @@ last keyboard/mouse input on the PC; the dog dozes off when you've been away a w
   "bleOn":true,                                   // Bluetooth media remote when the app isn't connected
   "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps for pages (-1 = off)
   "menus":127,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends, dog
+  "ledOn":true, "ledBright":40,                   // CrowPanel LEDs on/off + brightness 1-100 % (fw > 1.4.3; M5 Dial ignores)
   "otaUrl":"https://.../manifest.json" }          // empty = no online update check
 ```
 
@@ -116,6 +117,12 @@ Keys are unique across the object so the device can scan it flat. Older apps als
 `stand` and `water`; current firmware ignores them.
 The OTA manifest is `{ "version":"1.4.1", "url":"https://.../firmware.bin" }`; with a GitHub repo set in the app,
 `otaUrl` is `https://github.com/<owner>/<repo>/releases/latest/download/manifest.json`.
+
+`ledOn` / `ledBright` drive the CrowPanel's five RGB LEDs, which are notification lights only (off
+when nothing is happening): a green chase while a "wanna play?" page is on screen, a short gold
+flash for a friend's "I'm in", a slow dim amber breathe while a missed page is waiting, a blue
+progress fill while a firmware update installs, and a brief dim blink on a knob press. Quiet hours
+cap them at 8 %. The Dial stores them in flash under its own keys (not inside the `prefs` blob).
 
 **Pager relay** (`server/pager_server.py`, run on your own server behind a Cloudflare tunnel; all
 HTTPS, JSON bodies, the group code is the shared secret):
