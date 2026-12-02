@@ -22,7 +22,8 @@ public sealed class DeviceFirmwareUpdater
 {
     private const int ChunkSize = 1000;
     private const int BeginTimeoutMs = 5000, ChunkTimeoutMs = 3000, EndTimeoutMs = 10000;
-    private const int ChunkRetries = 3;
+    private const int ChunkRetries = 3, BeginRetries = 3;
+    private const int RestartWaitMs = 20000;  // a restarted Dial reconnects and says hello within a few seconds
 
     private readonly DeviceLink _link;
     private readonly BlockingCollection<AckMessage> _acks = new();
@@ -68,9 +69,16 @@ public sealed class DeviceFirmwareUpdater
             var md5 = Convert.ToHexString(MD5.HashData(image.Data)).ToLowerInvariant();
             Log?.Invoke($"Updating Dial firmware to {image.Version} ({image.Source}, {image.Data.Length:N0} bytes).");
 
-            _link.SendFwBegin(new FwBeginMessage { Size = image.Data.Length, Md5 = md5, Version = image.Version });
-            var begin = WaitAck(MessageType.FwBegin, BeginTimeoutMs);
-            if (begin is null) return "The Dial didn't answer — its firmware is older than 1.4, so flash 1.4+ once by USB first.";
+            // The Dial drops a reply rather than block when its USB send buffer is full, so the begin is
+            // retried; a repeated begin just starts the update over on the device.
+            AckMessage? begin = null;
+            for (int attempt = 0; attempt < BeginRetries && begin is null; attempt++)
+            {
+                if (!_link.IsConnected) return "The Dial disconnected before the update started.";
+                _link.SendFwBegin(new FwBeginMessage { Size = image.Data.Length, Md5 = md5, Version = image.Version });
+                begin = WaitAck(MessageType.FwBegin, BeginTimeoutMs);
+            }
+            if (begin is null) return "The Dial didn't answer the update request (its firmware may be older than 1.4; if so, flash 1.4+ once by USB).";
             if (!begin.Ok) return $"The Dial refused the update: {begin.Err ?? "unknown error"}";
 
             int offset = 0, retries = 0, lastPercent = -1;
@@ -97,10 +105,23 @@ public sealed class DeviceFirmwareUpdater
                 if (percent != lastPercent) { lastPercent = percent; Progress?.Invoke(percent); }
             }
 
-            _link.SendFwEnd();
-            var end = WaitAck(MessageType.FwEnd, EndTimeoutMs);
-            if (end is null) return "The Dial didn't confirm the new firmware.";
-            if (!end.Ok) return $"The Dial rejected the image: {end.Err ?? "checksum mismatch"}";
+            // After a good FwEnd the Dial acks and restarts at once, so that ack is the easiest one to
+            // lose. If it doesn't arrive, the Dial coming back with the new version is proof enough.
+            using var cameBack = new ManualResetEventSlim();
+            void OnHello(HelloMessage h) { if (h.Fw == image.Version) cameBack.Set(); }
+            _link.Connected += OnHello;
+            try
+            {
+                _link.SendFwEnd();
+                var end = WaitAck(MessageType.FwEnd, EndTimeoutMs);
+                if (end is { Ok: false }) return $"The Dial rejected the image: {end.Err ?? "checksum mismatch"}";
+                if (end is null && !cameBack.Wait(RestartWaitMs))
+                    return "The Dial didn't confirm the new firmware and didn't come back with it.";
+            }
+            finally
+            {
+                _link.Connected -= OnHello;
+            }
 
             Log?.Invoke($"Dial firmware {image.Version} installed; the Dial is restarting.");
             return null;
