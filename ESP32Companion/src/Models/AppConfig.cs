@@ -22,8 +22,8 @@ public sealed class AppConfig
     public WifiConfig Wifi { get; set; } = new();
     /// <summary>"Wanna play?" pages between friends' Dials, through your pager relay server.</summary>
     public PagerConfig Pager { get; set; } = new();
-    /// <summary>The dog's stand-up and water reminders.</summary>
-    public PetConfig Pet { get; set; } = new();
+    /// <summary>Hours when the Dial stays silent (no beeps for pages); everything still shows on screen.</summary>
+    public QuietHoursConfig QuietHours { get; set; } = new();
     /// <summary>Which screens (menus) the Dial shows when you swipe; switched-off ones are skipped.</summary>
     public ScreensConfig Screens { get; set; } = new();
     /// <summary>The Dial as a Bluetooth media remote whenever this app isn't connected.</summary>
@@ -58,10 +58,17 @@ public sealed class AppConfig
     /// </summary>
     public int ConfigVersion { get; set; }
 
+    /// <summary>
+    /// The "Pet" section of files older than v6, read only so <see cref="Upgrade"/> can carry its
+    /// quiet hours over to <see cref="QuietHours"/>; then cleared, so it is never written back.
+    /// </summary>
+    [JsonPropertyName("Pet"), Browsable(false)]
+    public LegacyPetConfig? LegacyPet { get; set; }
+
     /// <summary>The file this config was loaded from; <see cref="Save"/> writes back there.</summary>
     [JsonIgnore, Browsable(false)]
     public string? FilePath { get; private set; }
-    public const int CurrentConfigVersion = 5;
+    public const int CurrentConfigVersion = 6;
 
     // --- persistence ----------------------------------------------------
 
@@ -150,6 +157,16 @@ public sealed class AppConfig
                     Bindings.AddRange(DefaultMenuBindings().Where(b => b.Menu == menu));
             Integrations.Weather.Enabled = true;
         }
+
+        if (ConfigVersion < 6 && LegacyPet is { } pet)
+        {
+            // v6: the dog's stand-up and water reminders were removed. Keep the quiet hours,
+            // which lived in the old "Pet" section.
+            QuietHours.Enabled = pet.QuietHours;
+            QuietHours.From = pet.QuietFrom;
+            QuietHours.To = pet.QuietTo;
+        }
+        LegacyPet = null;
 
         ConfigVersion = CurrentConfigVersion;
         return true;
@@ -437,15 +454,18 @@ public sealed class PagerConfig
     }
 }
 
+/// <summary>Between these hours (0-23) the Dial doesn't beep for pages.</summary>
 [TypeConverter(typeof(SectionConverter))]
-public sealed class PetConfig
+public sealed class QuietHoursConfig
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>Remind you to stand up after this many minutes of PC use without a break.</summary>
-    public int StandUpMinutes { get; set; } = 60;
-    /// <summary>Remind you to drink water after this many minutes of PC use.</summary>
-    public int WaterMinutes { get; set; } = 90;
-    /// <summary>Between these hours (0-23) the Dial doesn't beep for pages and reminders.</summary>
+    public int From { get; set; } = 23;
+    public int To { get; set; } = 7;
+}
+
+/// <summary>The quiet hours as stored in the "Pet" section of settings files older than v6.</summary>
+public sealed class LegacyPetConfig
+{
     public bool QuietHours { get; set; } = true;
     public int QuietFrom { get; set; } = 23;
     public int QuietTo { get; set; } = 7;

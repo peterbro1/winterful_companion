@@ -28,9 +28,9 @@ CPU/GPU/RAM/temperature and now-playing media back to the device for its display
   opens your own shortcuts (programs, folders, URLs), edited in Settings.
 - **Microphone**: the Dial's Mic menu mutes/unmutes the default microphone (and the default
   communications one) and sets its level; the Dial shows when you're muted.
-- **Clock, weather, pager, pet reminders and a Bluetooth media remote** run on the Dial itself
+- **Clock, weather, pager and a Bluetooth media remote** run on the Dial itself
   (with its own Wi-Fi), so they keep working with the PC off. The app hands the Dial its
-  settings (Wi-Fi, city, pager server and group, reminder intervals) over USB.
+  settings (Wi-Fi, city, pager server and group, quiet hours) over USB.
 - **Friends**: Steam friends online (and what they're playing) and Minecraft / Source game-server
   status on the Dial's Friends menu; the Dial pops up a friend who just came online.
 - **NFC tags**: tap a tag on the Dial to open a program, folder or URL.
@@ -87,7 +87,7 @@ Swipe left/right on the Dial to switch menus. Out of the box:
 | Media   | next / previous track | play / pause            |
 | Launch  | pick a shortcut       | open it on the PC       |
 | Friends | scroll who's online   | page your group         |
-| Dog     | change the dog's pose | pet the dog             |
+| Dog     | change the dog's pose | the dog wags            |
 
 A long press in any menu opens Settings. Edit the Launch list under **Shortcuts** (Name shown on
 the Dial, Target = program name, full path, folder or URL; the first eight are sent).
@@ -102,7 +102,7 @@ All in Settings; the app sends them to the Dial when it connects (and whenever y
 - **Pager** — **ServerUrl** of your pager relay server (see `../PagerServer`, run behind a
   Cloudflare tunnel), a **Group** code (share the same code with your friends; it's the group's
   secret) and the **Name** they see.
-- **Pet** — stand-up and water reminder intervals (minutes of PC use).
+- **QuietHours** — hours when the Dial doesn't beep for pages (they still show on screen).
 - **Bluetooth** — the Dial pairs as a Bluetooth media remote whenever this app isn't connected.
 - **Friends** — a free Steam Web API key + your 64-bit Steam ID, and any game **Servers**
   (`minecraft` or `source`, host, port).
@@ -124,7 +124,7 @@ Everything is in the Settings window (saved to `%AppData%\ESP32Companion\config.
   action (`VolumeUp`, `MediaPlayPause`, `LaunchApp`, `RunMacro`, `LaunchShortcut`, …). Set
   **Menu** to scope a binding to one Dial menu; a binding without one is the fallback.
 - **Shortcuts** — the Dial's Launch menu.
-- **Wifi / Pager / Pet / Bluetooth / Friends / NfcTags / Updates** — see above.
+- **Wifi / Pager / QuietHours / Bluetooth / Friends / NfcTags / Updates** — see above.
 - **Monitoring / Display / Integrations / Firmware** — poll interval, panel theme/brightness,
   weather lat/lon, notification toggle, firmware manifest URL.
 

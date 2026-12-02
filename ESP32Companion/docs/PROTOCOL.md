@@ -89,7 +89,7 @@ All additive; older firmware ignores the new types and fields.
 | Dir | Name       | type   | Payload |
 |-----|------------|--------|---------|
 | →PC | `Status`   | `0x05` | `{ "wifi":"off\|connecting\|connected\|failed", "ip":"192.168.1.20", "ble":"off\|ready\|connected", "pager":"off\|connected", "ota":"1.4.1" }` — sent on change; `ota` = newer version found online, absent if none |
-| PC→ | `Settings` | `0x88` | flat JSON, see below; device keeps it in flash so Wi-Fi, clock, weather, pager and pet work with the PC off |
+| PC→ | `Settings` | `0x88` | flat JSON, see below; device keeps it in flash so Wi-Fi, clock, weather and pager work with the PC off |
 | PC→ | `Friends`  | `0x89` | `{ "names":["Alex","Sam","Minecraft"], "info":["Valorant","online","3/20"], "online":2, "joined":"Alex" }` |
 | PC→ | `FwBegin`  | `0x8A` | `{ "size":714896, "md5":"<32 hex>", "version":"1.4.0" }` |
 | PC→ | `FwChunk`  | `0x8B` | **binary**: 4-byte little-endian offset, then up to 1000 bytes of image |
@@ -97,7 +97,7 @@ All additive; older firmware ignores the new types and fields.
 
 **Stats** drops `cpuTemp` (unreliable without admin) and adds `"micMuted":bool`,
 `"micVolume":0-100` (null/absent if there is no microphone) and `"idleSec":n` (seconds since the
-last keyboard/mouse input on the PC; drives the pet's stand-up and water reminders).
+last keyboard/mouse input on the PC; the dog dozes off when you've been away a while).
 
 **Settings** (sent after `HelloAck`, after any settings change, and hourly for the clock):
 
@@ -106,15 +106,15 @@ last keyboard/mouse input on the PC; drives the pet's stand-up and water reminde
   "ssid":"Home", "pass":"secret",                 // empty ssid = no Wi-Fi; "pass" omitted = keep stored
   "weatherOn":true, "lat":47.61, "lon":-122.33, "fahrenheit":true,
   "pagerOn":true, "group":"k3x9q2ab7m4p", "name":"Sam", "pagerUrl":"https://pager.example.com",
-  "petOn":true, "stand":60, "water":90,           // reminder intervals in minutes of PC activity
   "bleOn":true,                                   // Bluetooth media remote when the app isn't connected
-  "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps for pages and reminders (-1 = off)
+  "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps for pages (-1 = off)
   "menus":127,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends, dog
   "otaUrl":"https://.../manifest.json" }          // empty = no online update check
 ```
 
-Keys are unique across the object so the device can scan it flat. The OTA manifest is
-`{ "version":"1.4.1", "url":"https://.../firmware.bin" }`; with a GitHub repo set in the app,
+Keys are unique across the object so the device can scan it flat. Older apps also sent `petOn`,
+`stand` and `water`; current firmware ignores them.
+The OTA manifest is `{ "version":"1.4.1", "url":"https://.../firmware.bin" }`; with a GitHub repo set in the app,
 `otaUrl` is `https://github.com/<owner>/<repo>/releases/latest/download/manifest.json`.
 
 **Pager relay** (`server/pager_server.py`, run on your own server behind a Cloudflare tunnel; all

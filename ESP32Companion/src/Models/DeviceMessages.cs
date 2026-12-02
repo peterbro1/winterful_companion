@@ -25,7 +25,7 @@ public enum MessageType : byte
     Display  = 0x85,
     Ping     = 0x86,
     Menu     = 0x87, // names of the Launch-menu shortcuts
-    Settings = 0x88, // Wi-Fi, clock, weather, pager, pet and Bluetooth settings the Dial keeps in flash
+    Settings = 0x88, // Wi-Fi, clock, weather, pager and Bluetooth settings the Dial keeps in flash
     Friends  = 0x89, // Steam friends online and game-server status
     FwBegin  = 0x8A, // firmware update over USB: start (size, md5, version)
     FwChunk  = 0x8B, // binary: 4-byte LE offset + up to 1000 bytes of image
@@ -163,7 +163,7 @@ public sealed class MenuMessage
 }
 
 /// <summary>
-/// Everything the Dial keeps in flash so its clock, weather, pager, pet and Bluetooth remote work
+/// Everything the Dial keeps in flash so its clock, weather, pager and Bluetooth remote work
 /// with the PC off. Flat on purpose: every key is unique, so the firmware scans it without a JSON
 /// library. Property order is the wire order.
 /// </summary>
@@ -181,11 +181,8 @@ public sealed class SettingsMessage
     public string Group { get; set; } = "";
     public string Name { get; set; } = "";
     public string PagerUrl { get; set; } = "";  // the pager relay server (HTTPS)
-    public bool PetOn { get; set; }
-    public int Stand { get; set; }             // stand-up reminder, minutes of PC activity
-    public int Water { get; set; }             // water reminder, minutes of PC activity
     public bool BleOn { get; set; }
-    public int QuietFrom { get; set; } = -1;   // quiet hours (no beeps for pages and reminders), -1 = off
+    public int QuietFrom { get; set; } = -1;   // quiet hours (no beeps for pages), -1 = off
     public int QuietTo { get; set; } = -1;
     public int Menus { get; set; } = 0x7F;    // screens shown, bit n = menu n (clock, volume, mic, media, launch, friends, dog)
     public string OtaUrl { get; set; } = "";   // online update manifest; empty = no check
