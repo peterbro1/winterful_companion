@@ -2,7 +2,7 @@
 // at startup, so every feature lands on both:
 //
 //   M5Stack Dial                     8 MB flash, no PSRAM   speaker, NFC reader
-//   Elecrow CrowPanel 1.28" rotary  16 MB flash, 8 MB PSRAM  no speaker, no NFC
+//   Elecrow CrowPanel 1.28" rotary  16 MB flash, 8 MB PSRAM  no speaker, no NFC, 5 RGB LEDs
 //
 // Both are an ESP32-S3 with the same 240x240 round GC9A01 screen, a capacitive touch panel and a
 // knob you can press; only the pins differ. The Dial runs on M5Unified (as before). The CrowPanel
@@ -22,6 +22,8 @@
 #include <esp_efuse.h>
 #include <esp_efuse_table.h>
 #include <nvs.h>
+#include <esp32-hal-rmt.h>
+#include <esp_system.h>
 
 namespace hw {
 enum Board : uint8_t { M5DIAL, CROWPANEL };
@@ -93,6 +95,139 @@ class CrowLcd : public lgfx::LGFX_Device {
 };
 inline CrowLcd crowLcd;
 
+// ---- CrowPanel LEDs ----------------------------------------------------------------------------
+// Five WS2812-type RGB LEDs along the bottom edge, chained from GPIO48 through a 3.3 -> 5 V level
+// shifter, colour order GRB (Elecrow's schematic and their RotaryScreen example: LED_PIN 48,
+// LED_NUM 5, NEO_GRB + NEO_KHZ800). They run straight off the board's 5 V rail, so there is no
+// power-enable pin (GPIO2 only switches the 5 V on the UART / I2C connectors). Driven with the
+// core's RMT API, no library. The Dial has none: every call here is a no-op there and GPIO48 is
+// never touched.
+//
+// They are notification lights: one base effect at a time (picked by the sketch every loop), and a
+// short flash that plays over it. Nothing lit means nothing to see.
+constexpr int CROW_LED_PIN = 48, CROW_LED_COUNT = 5;
+enum LedFx : uint8_t {
+  LEDS_OFF,
+  LEDS_CHASE,    // a comet sweeping back and forth over a faint glow; param = peak (0-255)
+  LEDS_BREATHE,  // all LEDs slowly fading in and out; param = peak (0-255)
+  LEDS_FILL,     // a progress bar across the LEDs; param = 0-100 %. Flashes don't interrupt it.
+};
+inline bool     ledReady = false;
+inline uint8_t  ledLevel = 0;          // brightness cap 0-255, 0 = all off
+inline LedFx    ledFx = LEDS_OFF;
+inline uint32_t ledCol = 0, ledSince = 0, ledNextMs = 0;
+inline uint8_t  ledParam = 0;
+inline uint32_t ledFlashCol = 0, ledFlashStart = 0;
+inline uint16_t ledFlashMs = 0;
+inline uint8_t  ledFlashBlinks = 1, ledFlashPeak = 0;
+inline uint8_t  ledShown[CROW_LED_COUNT * 3];  // R, G, B per LED, as last sent
+inline rmt_data_t ledBits[CROW_LED_COUNT * 24];
+
+// rgb (R, G, B per LED) -> WS2812 bits, G R B, MSB first. RMT ticks are 100 ns: a 0 is 0.4 us high
+// then 0.8 us low, a 1 is 0.8 + 0.4 (the core's own rgbLedWrite timings).
+inline void ledsEncode(rmt_data_t* out, const uint8_t* rgb) {
+  for (int i = 0; i < CROW_LED_COUNT; i++) {
+    const uint8_t grb[3] = {rgb[i * 3 + 1], rgb[i * 3], rgb[i * 3 + 2]};
+    for (int b = 0; b < 24; b++) {
+      const bool one = grb[b >> 3] & (0x80 >> (b & 7));
+      rmt_data_t& s = out[i * 24 + b];
+      s.level0 = 1; s.duration0 = one ? 8 : 4;
+      s.level1 = 0; s.duration1 = one ? 4 : 8;
+    }
+  }
+}
+// Sends one frame (~150 us on the wire; waits for it, never more than 10 ms).
+inline void ledsSend(const uint8_t* rgb) {
+  memcpy(ledShown, rgb, sizeof(ledShown));
+  ledsEncode(ledBits, rgb);
+  rmtWrite(CROW_LED_PIN, ledBits, CROW_LED_COUNT * 24, 10);
+}
+// On a restart (an update installing, say) the LEDs would keep their last colour until something
+// writes them again, so they're switched off first. Own buffer: this can run on the network task.
+inline void ledsShutdown() {
+  if (!ledReady) return;
+  ledReady = false;
+  const uint8_t off[CROW_LED_COUNT * 3] = {};
+  rmt_data_t bits[CROW_LED_COUNT * 24];
+  ledsEncode(bits, off);
+  rmtWrite(CROW_LED_PIN, bits, CROW_LED_COUNT * 24, 10);
+}
+inline void ledsBegin() {
+  // 3 memory blocks (144 symbols) hold a whole 120-bit frame, so a frame never needs refilling from
+  // an interrupt (which flash writes, e.g. during an update, can hold off). 1 block as a fallback.
+  if (!rmtInit(CROW_LED_PIN, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_3, 10000000) &&
+      !rmtInit(CROW_LED_PIN, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) return;
+  ledReady = true;
+  const uint8_t off[CROW_LED_COUNT * 3] = {};
+  ledsSend(off);  // they keep whatever they showed before a restart
+  esp_register_shutdown_handler(ledsShutdown);
+}
+
+inline bool hasLeds() { return board == CROWPANEL; }
+// Brightness cap, 0-255 (0 = off). Applies to every effect.
+inline void ledsLevel(uint8_t level) { ledLevel = level; }
+// The base effect. Calling it again with the same effect and colour keeps it running smoothly.
+inline void ledsEffect(LedFx fx, uint32_t rgb = 0, uint8_t param = 255) {
+  if (fx != ledFx || rgb != ledCol) { ledFx = fx; ledCol = rgb; ledSince = millis(); }
+  ledParam = param;
+}
+// A short flash of all LEDs over the base effect: `blinks` soft pulses in `ms`, at `peak` (0-255).
+inline void ledsFlash(uint32_t rgb, uint16_t ms, uint8_t blinks, uint8_t peak) {
+  if (!ledReady || ledFx == LEDS_FILL) return;
+  ledFlashCol = rgb; ledFlashMs = ms; ledFlashBlinks = blinks ? blinks : 1; ledFlashPeak = peak;
+  ledFlashStart = millis();
+}
+// Call from loop(): renders at most every 25 ms and only sends a frame when it changed.
+inline void ledsUpdate() {
+  if (!ledReady) return;
+  const uint32_t now = millis();
+  if ((int32_t)(now - ledNextMs) < 0) return;
+  ledNextMs = now + 25;
+
+  float k[CROW_LED_COUNT] = {};  // intensity per LED, 0-1
+  uint32_t col = ledCol;
+  if (ledFlashMs && now - ledFlashStart < ledFlashMs && ledFx != LEDS_FILL) {
+    const float per = (float)ledFlashMs / ledFlashBlinks;
+    const float s = sinf((float)M_PI * fmodf((float)(now - ledFlashStart), per) / per);
+    for (float& v : k) v = s * s * ledFlashPeak / 255.0f;
+    col = ledFlashCol;
+  } else {
+    ledFlashMs = 0;
+    const uint32_t t = now - ledSince;
+    switch (ledFx) {
+      case LEDS_CHASE: {
+        const float ph = (t % 1400) / 1400.0f;
+        const float pos = (ph < 0.5f ? ph * 2 : 2 - ph * 2) * (CROW_LED_COUNT - 1);
+        for (int i = 0; i < CROW_LED_COUNT; i++) {
+          float d = 1 - fabsf(i - pos) / 1.5f;
+          d = d > 0 ? d * d : 0;
+          k[i] = (0.12f + 0.88f * d) * ledParam / 255.0f;
+        }
+        break;
+      }
+      case LEDS_BREATHE: {
+        const float s = (1 - cosf(2 * (float)M_PI * (t % 4000) / 4000.0f)) / 2;
+        for (float& v : k) v = s * s * ledParam / 255.0f;
+        break;
+      }
+      case LEDS_FILL: {
+        const float lit = ledParam * CROW_LED_COUNT / 100.0f;
+        for (int i = 0; i < CROW_LED_COUNT; i++) {
+          const float f = constrain(lit - i, 0.0f, 1.0f);
+          k[i] = 0.08f + 0.92f * f * f;
+        }
+        break;
+      }
+      default: break;
+    }
+  }
+  uint8_t out[CROW_LED_COUNT * 3];
+  const uint8_t c[3] = {(uint8_t)(col >> 16), (uint8_t)(col >> 8), (uint8_t)col};
+  for (int i = 0; i < CROW_LED_COUNT; i++)
+    for (int j = 0; j < 3; j++) out[i * 3 + j] = (uint8_t)(c[j] * k[i] * ledLevel / 255.0f + 0.5f);
+  if (memcmp(out, ledShown, sizeof(out)) != 0) ledsSend(out);
+}
+
 // The screen of whichever board this is (set in begin()).
 inline lgfx::LGFX_Device* lcd = &M5Dial.Display;
 
@@ -152,6 +287,8 @@ inline void begin() {
   encState = encPins();
   attachInterrupt(CROW_ENC_A, encIsr, CHANGE);
   attachInterrupt(CROW_ENC_B, encIsr, CHANGE);
+
+  ledsBegin();
 }
 
 inline void update() {

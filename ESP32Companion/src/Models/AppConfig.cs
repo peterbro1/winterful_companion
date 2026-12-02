@@ -28,6 +28,8 @@ public sealed class AppConfig
     public ScreensConfig Screens { get; set; } = new();
     /// <summary>The Dial as a Bluetooth media remote whenever this app isn't connected.</summary>
     public BluetoothConfig Bluetooth { get; set; } = new();
+    /// <summary>The CrowPanel's five RGB LEDs, used as notification lights (the M5 Dial has none).</summary>
+    public DialLedsConfig Leds { get; set; } = new();
     /// <summary>Steam friends online and game-server status for the Dial's Friends menu.</summary>
     public FriendsConfig Friends { get; set; } = new();
 
@@ -478,6 +480,15 @@ public sealed class BluetoothConfig
 {
     /// <summary>Let the Dial pair as a Bluetooth media remote (volume, play/pause, tracks) when this app isn't running.</summary>
     public bool Enabled { get; set; } = true;
+}
+
+[TypeConverter(typeof(SectionConverter))]
+public sealed class DialLedsConfig
+{
+    /// <summary>Light the CrowPanel's LEDs for pages, missed pages and updates (off otherwise).</summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>1-100 %. Quiet hours dim them further.</summary>
+    public int Brightness { get; set; } = 40;
 }
 
 [TypeConverter(typeof(SectionConverter))]

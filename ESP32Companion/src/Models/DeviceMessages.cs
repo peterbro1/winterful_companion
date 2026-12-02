@@ -188,6 +188,8 @@ public sealed class SettingsMessage
     public int QuietFrom { get; set; } = -1;   // quiet hours (no beeps for pages and reminders), -1 = off
     public int QuietTo { get; set; } = -1;
     public int Menus { get; set; } = 0x7F;    // screens shown, bit n = menu n (clock, volume, mic, media, launch, friends, dog)
+    public bool LedOn { get; set; } = true;    // CrowPanel notification LEDs (ignored on the M5 Dial)
+    public int LedBright { get; set; } = 40;   // their brightness, 1-100 %
     public string OtaUrl { get; set; } = "";   // online update manifest; empty = no check
 }
 
