@@ -121,6 +121,10 @@ inline uint32_t ledFlashCol = 0, ledFlashStart = 0;
 inline uint16_t ledFlashMs = 0;
 inline uint8_t  ledFlashBlinks = 1, ledFlashPeak = 0;
 inline uint8_t  ledShown[CROW_LED_COUNT * 3];  // R, G, B per LED, as last sent
+inline int8_t   ledTickPos = 2;                // the LED the knob tick is on
+inline uint32_t ledTickCol = 0, ledTickStart = 0;
+inline uint8_t  ledTickPeak = 0;
+constexpr uint16_t LED_TICK_MS = 260;
 inline rmt_data_t ledBits[CROW_LED_COUNT * 24];
 
 // rgb (R, G, B per LED) -> WS2812 bits, G R B, MSB first. RMT ticks are 100 ns: a 0 is 0.4 us high
@@ -177,12 +181,22 @@ inline void ledsFlash(uint32_t rgb, uint16_t ms, uint8_t blinks, uint8_t peak) {
   ledFlashCol = rgb; ledFlashMs = ms; ledFlashBlinks = blinks ? blinks : 1; ledFlashPeak = peak;
   ledFlashStart = millis();
 }
-// Call from loop(): renders at most every 25 ms and only sends a frame when it changed.
+// A knob click, since the board can't click or buzz: a soft spot of light steps one LED along
+// (wrapping round) per detent, `dir` +1 / -1, and fades out. Drawn over the base effect.
+inline void ledsTick(int dir, uint32_t rgb, uint8_t peak) {
+  if (!ledReady || ledFx == LEDS_FILL) return;
+  ledTickPos = (int8_t)(((ledTickPos + dir) % CROW_LED_COUNT + CROW_LED_COUNT) % CROW_LED_COUNT);
+  ledTickCol = rgb; ledTickPeak = peak;
+  ledTickStart = millis();
+  ledNextMs = ledTickStart;  // show it now, not on the next 25 ms frame
+}
+// Call from loop(): renders at most every 25 ms (sooner for a tick) and only sends a frame when
+// it changed.
 inline void ledsUpdate() {
   if (!ledReady) return;
   const uint32_t now = millis();
   if ((int32_t)(now - ledNextMs) < 0) return;
-  ledNextMs = now + 25;
+  ledNextMs = now + (now - ledTickStart < LED_TICK_MS ? 15 : 25);
 
   float k[CROW_LED_COUNT] = {};  // intensity per LED, 0-1
   uint32_t col = ledCol;
@@ -221,10 +235,22 @@ inline void ledsUpdate() {
       default: break;
     }
   }
+  // The knob tick: full on its LED, a glow on its neighbours, fading out (ease-out).
+  float kt[CROW_LED_COUNT] = {};
+  if (ledTickPeak && now - ledTickStart < LED_TICK_MS && ledFx != LEDS_FILL) {
+    float f = 1 - (float)(now - ledTickStart) / LED_TICK_MS;
+    f = f * f * ledTickPeak / 255.0f;
+    for (int i = 0; i < CROW_LED_COUNT; i++) {
+      const int d = abs(i - ledTickPos);
+      kt[i] = f * (d == 0 ? 1.0f : d == 1 ? 0.18f : 0.0f);
+    }
+  }
   uint8_t out[CROW_LED_COUNT * 3];
   const uint8_t c[3] = {(uint8_t)(col >> 16), (uint8_t)(col >> 8), (uint8_t)col};
+  const uint8_t ct[3] = {(uint8_t)(ledTickCol >> 16), (uint8_t)(ledTickCol >> 8), (uint8_t)ledTickCol};
   for (int i = 0; i < CROW_LED_COUNT; i++)
-    for (int j = 0; j < 3; j++) out[i * 3 + j] = (uint8_t)(c[j] * k[i] * ledLevel / 255.0f + 0.5f);
+    for (int j = 0; j < 3; j++)
+      out[i * 3 + j] = (uint8_t)min(255.0f, (c[j] * k[i] + ct[j] * kt[i]) * ledLevel / 255.0f + 0.5f);
   if (memcmp(out, ledShown, sizeof(out)) != 0) ledsSend(out);
 }
 

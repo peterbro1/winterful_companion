@@ -22,3 +22,4 @@ obj/
 
 # Flash dumps of boards before reflashing (vendor firmware)
 backups/
+/M5DialStarter/build/

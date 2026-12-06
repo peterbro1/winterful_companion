@@ -42,11 +42,11 @@ public sealed class ConfigForm : Form
     private readonly Label _dialNameHint = new() { AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(560, 0) };
     private readonly Label _pagerTest = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
 
-    // Dog & Dial
+    // Winter & Dial
     private readonly CheckBox _quiet = new() { Text = "Quiet hours: no beeps", AutoSize = true };
     private readonly NumericUpDown _quietFrom = Hour(), _quietTo = Hour();
     private readonly CheckBox _bluetooth = new() { Text = "Bluetooth media remote when this app isn't running", AutoSize = true };
-    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Dog" };
+    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Winter" };
     private readonly CheckBox[] _screens = ScreenNames.Select(n => new CheckBox { Text = n, AutoSize = true }).ToArray();
     private readonly CheckBox _ledsOn = new() { Text = "LEDs on", AutoSize = true };
     private readonly NumericUpDown _ledBright = new() { Minimum = 1, Maximum = 100, Increment = 5, Width = 56 };
@@ -179,7 +179,7 @@ public sealed class ConfigForm : Form
 
     private TabPage DogTab()
     {
-        var t = Page("Dog & Dial");
+        var t = Page("Winter & Dial");
         t.Section("Screens");
         t.Hint("Swiping on the Dial goes through the screens ticked here. Pages from friends show full screen either way.");
         var screens = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 6) };

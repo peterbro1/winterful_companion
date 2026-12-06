@@ -1,8 +1,8 @@
 # M5 Dial dog companion
 
-A pixel-art dog that lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) (or an
+Winter, a pixel-art dog, lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) (or an
 Elecrow CrowPanel 1.28" rotary display) and doubles as a desk controller for Windows: volume and
-mic knob, media keys, app launcher, a clock with weather and a friend pager. The dog sits, walks,
+mic knob, media keys, app launcher, a clock with weather and a friend pager. Winter sits, walks,
 runs and naps along with what your PC is doing.
 
 The same firmware runs on both boards and works out at startup which one it's on
@@ -39,10 +39,10 @@ Swipe left or right to switch menus; turn the knob and press it to use one.
 | Media | next / previous track | play / pause |
 | Launch | pick a shortcut | open it |
 | Friends | who's online, game servers | page your group "wanna play?" |
-| Dog | change pose | the dog wags |
+| Winter | change pose | Winter wags |
 
 Hold the button to open the app's Settings; tap the screen and the dog wags. Switch screens you
-don't use off in Settings → Dog & Dial. A page from a friend takes over the whole screen whatever
+don't use off in Settings → Winter & Dial. A page from a friend takes over the whole screen whatever
 menu is up: press to answer "I'm in", swipe to dismiss. With the app closed,
 Volume and Media control any device the Dial is paired with over Bluetooth ("M5 Dial"). Tap an NFC
 tag on the Dial to open whatever you've assigned to it in Settings.
@@ -51,8 +51,8 @@ The CrowPanel's five RGB LEDs (along its bottom edge) are its notification light
 speaker; they stay off unless something needs you. Green chasing while a friend's "wanna play?"
 page is up, a short gold flash when a friend answers "I'm in", a slow dim amber breathe for a page
 you missed (until you next touch the dial), and a blue bar filling up while an update installs.
-Pressing the knob gives a brief dim blink. Switch them off or set their brightness in Settings →
-Dog & Dial → LEDs (sent as `ledOn` / `ledBright`); in quiet hours they're dimmed. The M5 Dial has
+Since the board can't click or buzz, turning the knob steps a soft light one LED along per click, in the current screen's colour, and pressing it gives a brief dim blink. Switch them off or set their brightness in Settings →
+Winter & Dial → LEDs (sent as `ledOn` / `ledBright`); in quiet hours they're dimmed. The M5 Dial has
 no LEDs.
 
 ## Releasing

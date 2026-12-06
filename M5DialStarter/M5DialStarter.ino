@@ -1,6 +1,6 @@
 // M5Stack Dial - Pixel-dog desk buddy + desktop-companion link
 //
-// A pixel-art retriever (the original art in ../DogPixel/art, animated by DogPixel/tools/animate_art.py)
+// Winter, a pixel-art retriever (the original art in ../DogPixel/art, animated by DogPixel/tools/animate_art.py)
 // lives on the dial and reacts to your PC and to you. On top, the dial shows what the desktop
 // companion app sends (a link dot, and the current menu's value on the ring and in the pill), and
 // it sends the knob / button / tap to the PC as companion input, tagged with the menu so the app
@@ -13,7 +13,7 @@
 //     MEDIA    knob: next / prev track  press: play / pause         pill: what's playing
 //     LAUNCH   knob: pick a shortcut    press: open it on the PC    (shortcuts set in the app's Settings)
 //     FRIENDS  knob: scroll who's online / server status            press: page your group "wanna play?"
-//     DOG      knob: next / prev pose   press: the dog wags (and the press goes to the PC)
+//     WINTER   knob: next / prev pose   press: Winter wags (and the press goes to the PC; "dog" on the wire)
 //   Long press (any menu): open the companion's Settings.   Tap: the dog wags.
 //   Each menu can be switched off in the app's Settings (Dog & Dial > Screens).
 //   With the PC app closed, Volume and Media drive any paired Bluetooth device instead ("M5 Dial").
@@ -37,8 +37,9 @@
 #include "art_sprites.h"
 #include "net.h"
 #include "blehid.h"
+#include "ui_fonts.h"
 
-#define FW_VERSION "1.4.4"
+#define FW_VERSION "1.4.5"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -51,12 +52,14 @@ constexpr int DOG_W = SPRITE_W * SCALE, DOG_H = SPRITE_H * SCALE;
 constexpr int GROUND_Y = DOG_Y + (SPRITE_GROUND + 1) * SCALE;  // first screen row below the paws
 // Only this box changes between dog frames (dog + the grass tufts under it), so only it is pushed.
 constexpr int BOX_Y = DOG_Y, BOX_H = GROUND_Y + 4 * SCALE - DOG_Y;
-constexpr int PILL_X = CX - 52, PILL_Y = 186, PILL_W = 104, PILL_H = 42;
+// The info card under the dog: a capsule that sits in the ring's gap at the bottom.
+constexpr int PILL_W = 120, PILL_H = 40, PILL_X = CX - PILL_W / 2, PILL_Y = 186;
 
 // Off-screen buffer for the pill. (A whole-screen buffer would take 115 KB, which Wi-Fi + Bluetooth +
 // HTTPS need; the dog box is composed in small strips and everything else is drawn straight to the
 // panel.)
 M5Canvas pillSpr;
+M5Canvas dotsSpr;  // the menu dots row, so the sliding indicator never flickers
 
 // ---- companion protocol (matches docs/PROTOCOL.md + FrameCodec.cs) --------------------------
 static const uint8_t SOF0 = 0xA5, SOF1 = 0x5A, PROTO_VERSION = 1;
@@ -96,7 +99,7 @@ int      stIdleSec   = -1;      // seconds since the last keyboard / mouse input
 // act here. The ring and the pill show the current menu's value.
 enum MenuId : uint8_t { MENU_CLOCK, MENU_VOLUME, MENU_MIC, MENU_MEDIA, MENU_LAUNCH, MENU_FRIENDS, MENU_DOG, MENU_COUNT };
 const char* const MENU_NAMES[MENU_COUNT]  = {"clock", "volume", "mic", "media", "launch", "friends", "dog"};  // on the wire
-const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Dog"};
+const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Winter"};
 // Which menus are on (bit n = MenuId n), from the app's Settings; kept in flash under "menus".
 constexpr uint8_t ALL_MENUS = (1 << MENU_COUNT) - 1;
 uint8_t  menuMask = ALL_MENUS;
@@ -189,11 +192,65 @@ struct OverlayState {
   int      ringVal = -1;        // 0-100 fill of the gauge, -1 = empty
   uint16_t ringCol = 0;
   uint8_t  pillLines = 1;       // 1 = one centred line, 2 = value over a label
+  uint8_t  pillKind = 0;        // what the card is showing (see PillKind); a new kind slides in
   uint16_t bigCol = 0;
-  uint16_t edgeCol = 0;
+  uint16_t fillCol = 0;         // the card's colour (tinted for alerts)
   char     big[24] = "", small[24] = "";
 };
 OverlayState shown;
+enum PillKind : uint8_t { PK_UPDATE = 1, PK_TITLE, PK_POPUP, PK_MISSED, PK_VALUE, PK_VALUE_ALT, PK_VALUE_FLASH };
+
+// ---- animation state -----------------------------------------------------------------------
+// Everything moves on its own ~60 fps clock and only repaints its own small area, so nothing ever
+// needs a whole-screen buffer:
+//   * the info card slides: sideways to the next menu's card on a swipe, up when its content
+//     changes kind (a popup arriving, the menu's name giving way to its value);
+//   * the ring eases to each new value, and on a swipe drains and refills in the new menu's colour;
+//   * the lit menu dot glides (and stretches) to its new place;
+//   * on a swipe Winter hops and the grass scrolls the way you swiped.
+constexpr uint32_t ANIM_FRAME_MS = 16;
+struct PillAnim {
+  bool         on = false;
+  int8_t       dx = 0, dy = 0;     // where the new card comes in from (+1 = right / below)
+  uint32_t     start = 0;
+  OverlayState from;               // the card sliding out
+};
+PillAnim pillAnim;
+constexpr uint32_t PILL_SLIDE_MS = 260;
+
+struct RingAnim {
+  bool     drawn = false;          // the ring is on the panel at `val` / `col`
+  int      val = 0;                // 0-100 as drawn
+  uint16_t col = 0;
+  uint8_t  menu = 255;             // the menu whose gauge is drawn
+  int      target = 0;
+  uint16_t targetCol = 0;
+  uint8_t  targetMenu = 255;
+  uint32_t next = 0;
+};
+RingAnim ringAnim;
+
+struct DotsAnim {
+  float    pos = -1;               // the lit dot's place, in dots (-1 = not drawn yet)
+  int      target = 0;
+  uint32_t next = 0;
+  bool     dirty = true;
+};
+DotsAnim dotsAnim;
+
+struct SwipeAnim {
+  bool     on = false;
+  int8_t   dir = 1;                // +1 = swiped left (to the next menu)
+  uint32_t start = 0, next = 0;
+};
+SwipeAnim swipeAnim;
+constexpr uint32_t SWIPE_HOP_MS = 320;
+int dogLift = 0;                   // px Winter is lifted off the grass (the swipe hop)
+
+// Smooth (anti-aliased) Montserrat, from ui_fonts.h; loaded once in setup.
+enum UiFontId { F_LABEL, F_LINE, F_MID, F_VALUE, F_HUGE, F_COUNT };
+struct UiFont { lgfx::PointerWrapper data; lgfx::VLWfont font; };
+UiFont uiFonts[F_COUNT];
 
 static uint8_t  rxBuf[1024];
 static uint16_t rxLen = 0;
@@ -822,57 +879,294 @@ static void updateAnim(uint32_t now) {
 // ---- scene ---------------------------------------------------------------------------------
 const uint16_t SKY       = rgb(24, 30, 58);
 const uint16_t STAR      = rgb(150, 160, 205);
+const uint16_t STAR_DIM  = rgb(64, 72, 112);
 const uint16_t GROUND    = rgb(38, 62, 46);
 const uint16_t GRASS     = rgb(66, 104, 70);
 const uint16_t GRASS_TOP = rgb(84, 132, 86);
+static const uint8_t STARS[][2] = {{62, 40}, {170, 36}, {196, 70}, {44, 96}, {150, 18}, {206, 118}, {30, 140}, {88, 22}};
+constexpr int STAR_COUNT = sizeof(STARS) / sizeof(STARS[0]);
 
 // ---- rendering -----------------------------------------------------------------------------
 // Nothing is redrawn unless it changed, and only the changed area is sent to the panel:
 //   * every animation frame: just the dog box (sky/ground fill, grass tufts, sprite), composed and
 //     pushed a strip of rows at a time;
-//   * the link dot, the menu dots, a slice of the ring or the pill: only when the value it shows
-//     changes (see updateOverlay). The pill is composed in `pillSpr`; the dots and the ring are
-//     opaque shapes drawn straight onto the panel over the static background.
-// The dog box lies inside the ring's inner edge and above the pill, so nothing overlaps it.
+//   * the link dot, the menu dots, a slice of the ring or the info card: only when what it shows
+//     changes or while it animates (see updateOverlay and the *Step functions). The card and the
+//     dots are composed in small sprites; the ring is drawn straight onto the panel a slice at a time.
+// The dog box lies inside the ring's inner edge and above the card, so nothing overlaps it.
 
 static_assert(SCALE == 2, "drawDogBox writes 2x2 blocks");
-static_assert(BOX_Y + BOX_H <= PILL_Y, "dog box must stay above the stats pill");
+static_assert(BOX_Y + BOX_H <= PILL_Y, "dog box must stay above the info card");
 static_assert(DOG_Y == BOX_Y, "drawDogBox assumes the sprite starts at the top of the box");
 
 constexpr float    RING_START = 135.0f, RING_SWEEP = 270.0f;
-constexpr int      RING_OUT = 118, RING_IN = 109;
-const uint16_t     RING_TRACK = rgb(18, 18, 22);
-const uint16_t     RING_VALUE = rgb(0, 210, 255);
+// The ring is a stroke 8 px wide with round ends along a circle of radius RING_MID, drawn
+// anti-aliased by ringRender (see there).
+constexpr float    RING_MID = 113.5f, RING_HALF = 4.0f;
+constexpr int      RING_OUT = 117;                         // outer edge, for layout checks
+const uint16_t     RING_TRACK = rgb(14, 18, 36);
+const uint16_t     RING_VALUE = rgb(0, 200, 255);
 const uint16_t     RING_MUTED = rgb(110, 110, 122);
 const uint16_t     RING_LAUNCH = rgb(255, 170, 0);
-const uint16_t     RING_GOOD  = rgb(90, 220, 110);
+const uint16_t     RING_GOOD  = rgb(80, 220, 120);
 const uint16_t     RING_WARN  = rgb(240, 200, 60);
-const uint16_t     RING_BAD   = rgb(235, 70, 70);
-const uint16_t     RING_CLOCK = rgb(150, 160, 205);
-const uint16_t     PILL_EDGE  = rgb(0, 210, 255);
-const uint16_t     PILL_EDGE_IDLE = rgb(80, 80, 88);
-const uint16_t     PILL_ALERT = rgb(255, 150, 40);
-const uint16_t     PILL_TEXT  = rgb(205, 205, 215);
-const uint16_t     PILL_LABEL = rgb(170, 200, 255);
-const uint16_t     PILL_DIM   = rgb(170, 170, 180);
-constexpr int      MENU_DOTS_Y = 34;  // in the sky between the link dot and the dog box
-constexpr int      MIC_LABEL_Y = 45;  // "MIC OFF", just above the dog box
+const uint16_t     RING_BAD   = rgb(240, 80, 80);
+const uint16_t     RING_CLOCK = rgb(160, 168, 220);
+const uint16_t     PILL_EDGE  = rgb(0, 200, 255);          // the accent: menu names, tags
+const uint16_t     CARD       = rgb(18, 30, 24);           // the info card on the grass
+const uint16_t     CARD_ALERT = rgb(74, 40, 10);
+const uint16_t     PILL_ALERT = rgb(255, 170, 70);
+const uint16_t     PILL_TEXT  = rgb(225, 232, 228);
+const uint16_t     PILL_LABEL = rgb(150, 184, 166);
+const uint16_t     PILL_DIM   = rgb(150, 156, 162);
+const uint16_t     LINK_ON    = rgb(70, 220, 130);
+const uint16_t     LINK_OFF   = rgb(84, 90, 118);
+const uint16_t     DOT_IDLE   = rgb(70, 78, 118);
+constexpr int      LINK_Y = 16;
+constexpr int      MENU_DOTS_Y = 27;   // in the sky between the link dot and the dog box
+constexpr int      MIC_LABEL_Y = 39;   // "MIC OFF", just above the dog box
+constexpr int      DOT_GAP = 11;
+constexpr int      DOTS_W = 100, DOTS_H = 8;
+// Winter hops this high on a swipe; the dog box always covers these rows of sky above the sprite
+// too, so the ears never get clipped.
+constexpr int      HOP_MAX = 6;
+constexpr int      BOX_TOP = BOX_Y - HOP_MAX, BOX_ROWS = BOX_H + HOP_MAX;
+static_assert(BOX_TOP > MIC_LABEL_Y + 4, "the hop must stay clear of the MIC OFF label");
 
 static uint16_t swap16(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
 static uint16_t dogPal[256];  // DOG_PALETTE in the panel's byte order (big-endian RGB565)
 
 static float volAngle(int v) { return RING_START + RING_SWEEP * v / 100.0f; }
+static float easeOut(float t) { t = 1.0f - constrain(t, 0.0f, 1.0f); return 1.0f - t * t * t; }
 
+// ---- fonts ---------------------------------------------------------------------------------
+static const lgfx::IFont* uiFont(int id) { return &uiFonts[id].font; }
+static void fontsBegin() {
+  static const uint8_t* const SRC[F_COUNT] = {VLW_LABEL, VLW_LINE, VLW_MID, VLW_VALUE, VLW_HUGE};
+  static const size_t LEN[F_COUNT] = {sizeof(VLW_LABEL), sizeof(VLW_LINE), sizeof(VLW_MID),
+                                      sizeof(VLW_VALUE), sizeof(VLW_HUGE)};
+  for (int i = 0; i < F_COUNT; i++) {
+    uiFonts[i].data.set(SRC[i], LEN[i]);
+    uiFonts[i].font.loadFont(&uiFonts[i].data);
+  }
+}
+static const lgfx::IFont* const FONTS_BIG[]   = {&uiFonts[F_VALUE].font, &uiFonts[F_MID].font, &uiFonts[F_LINE].font, &uiFonts[F_LABEL].font};
+static const lgfx::IFont* const FONTS_LINE[]  = {&uiFonts[F_LINE].font, &uiFonts[F_LABEL].font};
+static const lgfx::IFont* const FONTS_SMALL[] = {&uiFonts[F_LABEL].font};
+static const lgfx::IFont* const FONTS_NAME[]  = {&uiFonts[F_HUGE].font, &uiFonts[F_VALUE].font, &uiFonts[F_MID].font};
+
+// Text in the largest of `fonts` (largest first) that fits maxW; in the last one, cut with an ellipsis.
+static void drawFitted(LovyanGFX& g, const char* text, int x, int y, int maxW,
+                       const lgfx::IFont* const* fonts, int nFonts) {
+  for (int i = 0; i < nFonts; i++) {
+    g.setFont(fonts[i]);
+    if (g.textWidth(text) <= maxW || i == nFonts - 1) break;
+  }
+  char buf[40];
+  strlcpy(buf, text, sizeof(buf));
+  if (g.textWidth(buf) > maxW) {
+    size_t n = strlen(buf);
+    while (n > 1) {
+      buf[--n] = 0;
+      // Never cut a UTF-8 character in half.
+      size_t k = n;
+      while (k && ((uint8_t)buf[k - 1] & 0xC0) == 0x80) k--;
+      if (k) {
+        const uint8_t lead = buf[k - 1];
+        const size_t len = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+        if (n - (k - 1) < len) { n = k - 1; buf[n] = 0; }
+      }
+      while (n && buf[n - 1] == ' ') buf[--n] = 0;
+      char t[44];
+      snprintf(t, sizeof(t), "%s\xE2\x80\xA6", buf);
+      if (g.textWidth(t) <= maxW) { strlcpy(buf, t, sizeof(buf)); break; }
+    }
+  }
+  g.drawString(buf, x, y);
+}
+
+// ---- ring ----------------------------------------------------------------------------------
+// The ring is rendered pixel by pixel rather than with the library's arcs: every pixel it touches
+// gets its exact final colour (background, then the track, then the value, each blended by how
+// much of the pixel it covers), so repainting any part of it any number of times can never leave
+// stray pixels, and the edges and round ends come out smooth. A change only renders the pixels
+// near the levels that changed.
+int32_t ringBg = -1;  // what's behind the ring: -1 = the scene (sky, grass), else a flat colour
+
+static uint16_t mix565(uint16_t a, uint16_t b, int k) {  // k = 0..256 of b over a
+  const int ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31;
+  const int br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+  return (uint16_t)(((ar + (((br - ar) * k) >> 8)) << 11) | ((ag + (((bg - ag) * k) >> 8)) << 5) |
+                    (ab + (((bb - ab) * k) >> 8)));
+}
+
+// How much of a pixel the stroke along [t0, t1] (degrees from RING_START) covers, 0..256.
+// (dx, dy) is the pixel from the centre, d its distance, t its angle; e0 / e1 are the end points.
+static int strokeCover(float dx, float dy, float d, float t, float t0, float t1,
+                       float e0x, float e0y, float e1x, float e1y) {
+  float dist;
+  if (t >= t0 && t <= t1) dist = fabsf(d - RING_MID);
+  else {
+    const float d0 = hypotf(dx - e0x, dy - e0y), d1 = hypotf(dx - e1x, dy - e1y);
+    dist = min(d0, d1);
+  }
+  const float c = RING_HALF + 0.5f - dist;
+  return c <= 0 ? 0 : c >= 1 ? 256 : (int)(c * 256);
+}
+
+static uint16_t ringRow[240];
+
+// Render the ring showing level v in col, but only the pixels whose angle lies in [lo, hi]
+// (degrees from RING_START; the gap at the bottom is -45..0 and 270..315).
+static void ringRender(int v, uint16_t col, float lo, float hi) {
+  v = constrain(v, 0, 100);
+  lo = max(lo, -45.0f);
+  hi = min(hi, 315.0f);
+  if (hi <= lo) return;
+  const float ccx = 119.5f, ccy = 119.5f;        // the panel's true centre
+  const float rIn = RING_MID - RING_HALF - 1.5f, rOut = RING_MID + RING_HALF + 1.5f;
+  const float tv = RING_SWEEP * v / 100.0f;
+  auto endPt = [](float t, float& x, float& y) {
+    const float a = (RING_START + t) * DEG_TO_RAD;
+    x = RING_MID * cosf(a);
+    y = RING_MID * sinf(a);
+  };
+  float tsx, tsy, tex, tey, vex, vey;
+  endPt(0, tsx, tsy);
+  endPt(RING_SWEEP, tex, tey);
+  endPt(tv, vex, vey);
+
+  // Rows to scan: the bounding box of the angular range, at the outer radius.
+  float ymin = 1e9f, ymax = -1e9f, xmin = 1e9f, xmax = -1e9f;
+  auto grow = [&](float t, float r) {
+    const float a = (RING_START + t) * DEG_TO_RAD;
+    const float x = r * cosf(a), y = r * sinf(a);
+    ymin = min(ymin, y); ymax = max(ymax, y); xmin = min(xmin, x); xmax = max(xmax, x);
+  };
+  grow(lo, rOut); grow(hi, rOut); grow(lo, rIn); grow(hi, rIn);
+  for (float q = -RING_START; q < 360.0f + RING_SWEEP; q += 90.0f)  // the axes the range crosses
+    for (int w = -1; w <= 1; w++) {
+      const float t = q + w * 360.0f;
+      if (t > lo && t < hi) grow(t, rOut);
+    }
+  const int y0 = max(0, (int)floorf(ccy + ymin) - 1), y1 = min(H - 1, (int)ceilf(ccy + ymax) + 1);
+  const int xl = max(0, (int)floorf(ccx + xmin) - 1), xr = min(W - 1, (int)ceilf(ccx + xmax) + 1);
+
+  auto& lcd = LCD;
+  lcd.startWrite();
+  for (int y = y0; y <= y1; y++) {
+    const float dy = y - ccy;
+    if (fabsf(dy) > rOut) continue;
+    const uint16_t bg = ringBg >= 0 ? (uint16_t)ringBg
+                      : y < GROUND_Y ? SKY : (y < GROUND_Y + SCALE ? GRASS_TOP : GROUND);
+    const float xo = sqrtf(rOut * rOut - dy * dy);
+    const float xi = fabsf(dy) < rIn ? sqrtf(rIn * rIn - dy * dy) : 0.0f;
+    // Two spans per row (left and right of the hole), or one across the top and bottom.
+    const int spans[2][2] = {{(int)floorf(ccx - xo), (int)ceilf(ccx - xi)},
+                             {(int)floorf(ccx + xi), (int)ceilf(ccx + xo)}};
+    for (int sp = 0; sp < 2; sp++) {
+      int runX = -1, runN = 0;
+      const int a = max(spans[sp][0], xl), b = min(spans[sp][1], xr);
+      for (int x = a; x <= b + 1; x++) {
+        bool put = false;
+        if (x <= b) {
+          const float dx = x - ccx;
+          const float d = sqrtf(dx * dx + dy * dy);
+          if (d >= rIn && d <= rOut) {
+            float t = atan2f(dy, dx) * RAD_TO_DEG - RING_START;
+            while (t < -45.0f) t += 360.0f;
+            while (t >= 315.0f) t -= 360.0f;
+            if (t >= lo && t <= hi) {
+              uint16_t c = bg;
+              const int kt = strokeCover(dx, dy, d, t, 0, RING_SWEEP, tsx, tsy, tex, tey);
+              if (kt) c = mix565(c, RING_TRACK, kt);
+              if (v > 0) {
+                const int kv = strokeCover(dx, dy, d, t, 0, tv, tsx, tsy, vex, vey);
+                if (kv) c = mix565(c, col, kv);
+              }
+              if (runN == 0) runX = x;
+              ringRow[runN++] = swap16(c);
+              put = true;
+            }
+          }
+        }
+        if (!put && runN) {
+          lcd.pushImage(runX, y, runN, 1, (const lgfx::swap565_t*)ringRow);
+          runN = 0;
+        }
+      }
+    }
+  }
+  lcd.endWrite();
+}
+
+// The whole ring at level v.
+static void ringDraw(int v, uint16_t col) { ringRender(v, col, -45.0f, 315.0f); }
+
+// From one level to another in the same colour: only the pixels around the part that changed.
+static void ringPaint(int from, int to, uint16_t col) {
+  from = constrain(from, 0, 100);
+  to = constrain(to, 0, 100);
+  if (from == to) return;
+  constexpr float END_DEG = (RING_HALF + 2.0f) / RING_MID * RAD_TO_DEG;  // a round end's reach
+  const float a = RING_SWEEP * min(from, to) / 100.0f, b = RING_SWEEP * max(from, to) / 100.0f;
+  ringRender(to, col, a - END_DEG, b + END_DEG);
+}
+
+// The menu ring eases toward its target; switching menus drains it, then fills the new gauge.
+static void ringStep(uint32_t now) {
+  RingAnim& r = ringAnim;
+  if (!r.drawn || (int32_t)(now - r.next) < 0) return;
+  if (r.menu == r.targetMenu && r.col != r.targetCol) {  // same gauge, new colour (muted...): at once
+    r.col = r.targetCol;
+    ringDraw(r.val, r.col);
+  }
+  if (r.menu != r.targetMenu) {
+    if (r.val > 0) {
+      const int nv = max(0, r.val - max(5, r.val / 3));
+      ringPaint(r.val, nv, r.col);
+      r.val = nv;
+      r.next = now + ANIM_FRAME_MS;
+      return;
+    }
+    r.menu = r.targetMenu;
+    r.col = r.targetCol;
+  }
+  if (r.val == r.target) return;
+  const int d = r.target - r.val;
+  const int step = d > 0 ? max(1, (d + 2) / 4) : min(-1, (d - 2) / 4);  // ease out
+  ringPaint(r.val, r.val + step, r.col);
+  r.val += step;
+  r.next = now + ANIM_FRAME_MS;
+}
+
+// ---- dog -----------------------------------------------------------------------------------
 // Static background, drawn only for a full redraw.
 void drawScene() {
   auto& lcd = LCD;
   lcd.startWrite();
   lcd.fillRect(0, 0, W, GROUND_Y, SKY);
-  static const uint8_t stars[][2] = {{62, 40}, {168, 30}, {196, 70}, {44, 96}, {120, 22}, {206, 118}};
-  for (auto& s : stars) lcd.fillRect(s[0], s[1], SCALE, SCALE, STAR);
+  for (auto& s : STARS) lcd.fillRect(s[0], s[1], SCALE, SCALE, STAR);
   lcd.fillRect(0, GROUND_Y, W, H - GROUND_Y, GROUND);
   lcd.fillRect(0, GROUND_Y, W, SCALE, GRASS_TOP);
   lcd.endWrite();
+}
+
+// Now and then one star dims and comes back.
+static void twinkle(uint32_t now) {
+  static uint32_t next = 0;
+  static int dimStar = -1;
+  if ((int32_t)(now - next) < 0) return;
+  auto& lcd = LCD;
+  if (dimStar >= 0) {
+    lcd.fillRect(STARS[dimStar][0], STARS[dimStar][1], SCALE, SCALE, STAR);
+    dimStar = -1;
+    next = now + 900 + esp_random() % 2200;
+  } else {
+    dimStar = esp_random() % STAR_COUNT;
+    lcd.fillRect(STARS[dimStar][0], STARS[dimStar][1], SCALE, SCALE, STAR_DIM);
+    next = now + 250 + esp_random() % 350;
+  }
 }
 
 // The per-frame part, composed in strips of rows and pushed strip by strip: each row gets its
@@ -884,42 +1178,44 @@ static uint16_t strip[DOG_W * STRIP_H];  // big-endian RGB565, the panel's byte 
 
 void drawDogBox() {
   const uint16_t sky = swap16(SKY), top = swap16(GRASS_TOP), gnd = swap16(GROUND), grass = swap16(GRASS);
-  const int g = GROUND_Y - BOX_Y;  // grass line in box rows
   const uint8_t* art = DOG_ANIMS[curAnim].frames + frame * SPRITE_W * SPRITE_H;
+  const int artTop = DOG_Y - dogLift;               // screen row of the sprite's first row
+  const int scroll = ((grassScroll % 27) + 27) % 27;
   auto& lcd = LCD;
   lcd.startWrite();
-  for (int y0 = 0; y0 < BOX_H; y0 += STRIP_H) {
-    const int rows = min(STRIP_H, BOX_H - y0);
+  for (int y0 = 0; y0 < BOX_ROWS; y0 += STRIP_H) {
+    const int rows = min(STRIP_H, BOX_ROWS - y0);
     for (int r = 0; r < rows; r++) {
-      const int y = y0 + r, sy = BOX_Y + y;
+      const int sy = BOX_TOP + y0 + r;
       const uint16_t bg = sy < GROUND_Y ? sky : (sy < GROUND_Y + SCALE ? top : gnd);
       uint16_t* row = strip + r * DOG_W;
       for (int x = 0; x < DOG_W; x++) row[x] = bg;
 
-      // Tufts every 27 px: a 4x2 blade on rows g+2..g+3, a 2x2 one on rows g+4..g+5.
-      if (y >= g + SCALE && y < g + SCALE * 3) {
-        const bool blade = y < g + SCALE * 2;
-        for (int x = -(grassScroll % 27); x < DOG_W; x += 27) {
+      // Tufts every 27 px: a 4x2 blade two rows under the grass line, a 2x2 one under that.
+      const int gy = sy - GROUND_Y;
+      if (gy >= SCALE && gy < SCALE * 3) {
+        const bool blade = gy < SCALE * 2;
+        for (int x = -scroll; x < DOG_W; x += 27) {
           const int x0 = blade ? x : x + SCALE * 4, x1 = x0 + (blade ? SCALE * 2 : SCALE);
           for (int i = max(x0, 0); i < min(x1, DOG_W); i++) row[i] = grass;
         }
       }
 
-      const int ay = y / SCALE;  // art row (the sprite starts at the top of the box)
-      if (ay < SPRITE_H) {
-        const uint8_t* px = art + ay * SPRITE_W;
+      const int dy = sy - artTop;
+      if (dy >= 0 && dy < SPRITE_H * SCALE) {
+        const uint8_t* px = art + (dy / SCALE) * SPRITE_W;
         for (int x = 0; x < SPRITE_W; x++) {
           const uint8_t i = px[x];
           if (i) row[2 * x] = row[2 * x + 1] = dogPal[i];
         }
       }
     }
-    lcd.pushImage(DOG_X, BOX_Y + y0, DOG_W, rows, (const lgfx::swap565_t*)strip);
+    lcd.pushImage(DOG_X, BOX_TOP + y0, DOG_W, rows, (const lgfx::swap565_t*)strip);
   }
   lcd.endWrite();
 }
 
-// The dog at 1x (64x64) on a plain background, for the page screen; two 32-row strips.
+// The dog at 1x (64x64) on a plain background, for the page screen and the splash.
 static void drawDogSmall(int x, int y, DogAnimId anim, int f, uint16_t bg) {
   const uint8_t* art = DOG_ANIMS[anim].frames + f * SPRITE_W * SPRITE_H;
   const uint16_t b = swap16(bg);
@@ -938,12 +1234,61 @@ static void drawDogSmall(int x, int y, DogAnimId anim, int f, uint16_t bg) {
   lcd.endWrite();
 }
 
+// On a swipe Winter hops and the grass scrolls the way you swiped. True when the dog box needs
+// repainting.
+static bool swipeStep(uint32_t now) {
+  if (!swipeAnim.on || (int32_t)(now - swipeAnim.next) < 0) return false;
+  swipeAnim.next = now + ANIM_FRAME_MS;
+  const float t = (now - swipeAnim.start) / (float)SWIPE_HOP_MS;
+  if (t >= 1.0f) {
+    swipeAnim.on = false;
+    dogLift = 0;
+    return true;
+  }
+  dogLift = (int)lroundf(sinf(t * PI) * HOP_MAX);
+  grassScroll += swipeAnim.dir * 4;
+  return true;
+}
+
+// Boot: Winter wags while the ring sweeps round, then the menu screen takes over.
+static void splash() {
+  auto& lcd = LCD;
+  ringBg = SKY;
+  lcd.fillScreen(SKY);
+  lcd.setTextDatum(middle_center);
+  lcd.setFont(uiFont(F_HUGE));
+  lcd.setTextColor(TFT_WHITE, SKY);
+  lcd.drawString("Winter", CX, 146);
+  lcd.setFont(uiFont(F_LABEL));
+  lcd.setTextColor(PILL_DIM, SKY);
+  lcd.drawString("v" FW_VERSION, CX, 176);
+  ringDraw(0, RING_VALUE);
+  const DogAnim& a = DOG_ANIMS[ANIM_WAG];
+  const uint32_t t0 = millis();
+  uint32_t nextFrame = 0;
+  int shownPct = 0, f = 0;
+  while (millis() - t0 < 1300) {
+    const uint32_t now = millis();
+    const int pct = (int)(easeOut((now - t0) / 800.0f) * 100);
+    ringPaint(shownPct, pct, RING_VALUE);
+    shownPct = pct;
+    if ((int32_t)(now - nextFrame) >= 0) {
+      drawDogSmall(CX - SPRITE_W / 2, 52, ANIM_WAG, f, SKY);
+      f = (f + 1) % a.count;
+      nextFrame = now + a.frameMs;
+    }
+    delay(ANIM_FRAME_MS);
+  }
+}
+
 // ---- page screen -----------------------------------------------------------------------------
 // The whole screen while a page is up: the wagging dog, who it's from in big type, what to do, and
-// the ring running down the time left. Drawn straight to the panel: the text once, the dog on its
-// frame clock, the ring a slice at a time.
+// the ring running down the time left. It opens with a circle growing from the middle and the
+// ring sweeping round. Drawn straight to the panel: the text once, the dog on its frame clock, the
+// ring a slice at a time.
 const uint16_t PAGE_BG = rgb(16, 22, 44);
 constexpr int PAGE_DOG_Y = 30;
+constexpr uint32_t PAGE_RING_IN_MS = 500;
 
 static void updatePageScreen() {
   auto& lcd = LCD;
@@ -951,37 +1296,43 @@ static void updatePageScreen() {
   const uint16_t accent = pageAlert.play ? RING_GOOD : RING_LAUNCH;
   if (!pageAlert.drawn) {
     pageAlert.drawn = true;
-    pageAlert.ringShown = 100;
+    pageAlert.ringShown = 0;
     pageAlert.frame = 0;
     pageAlert.nextFrame = 0;
-    lcd.startWrite();
+    for (int r = 20; r < 170; r += 25) {  // the circle opening out
+      lcd.fillCircle(CX, CY, r, PAGE_BG);
+      delay(10);
+    }
     lcd.fillScreen(PAGE_BG);
-    lcd.fillArc(CX, CY, RING_OUT, RING_IN, RING_START, RING_START + RING_SWEEP, accent);
+    ringBg = PAGE_BG;
+    ringDraw(0, accent);
+    lcd.startWrite();
     lcd.setTextDatum(middle_center);
-    static const lgfx::IFont* const NAME_FONTS[] = {&fonts::FreeSansBold18pt7b, &fonts::FreeSansBold12pt7b, &fonts::DejaVu18};
     lcd.setTextColor(TFT_WHITE, PAGE_BG);
-    drawFitted(lcd, pageAlert.from, CX, 122, 180, NAME_FONTS, 3);
+    drawFitted(lcd, pageAlert.from, CX, 124, 176, FONTS_NAME, 3);
     lcd.setTextColor(accent, PAGE_BG);
-    lcd.setFont(&fonts::DejaVu18);
+    lcd.setFont(uiFont(F_LINE));
     lcd.drawString(pageAlert.play ? "wants to play!" : "is in!", CX, 154);
-    lcd.setFont(&fonts::DejaVu12);
+    lcd.setFont(uiFont(F_LABEL));
     if (pageAlert.play) {
-      lcd.setTextColor(PILL_LABEL, PAGE_BG);
-      lcd.drawString("press: I'm in", CX, 184);
+      lcd.setTextColor(PILL_TEXT, PAGE_BG);
+      lcd.drawString("press: I'm in", CX, 182);
       lcd.setTextColor(PILL_DIM, PAGE_BG);
-      lcd.drawString("swipe: not now", CX, 202);
+      lcd.drawString("swipe: not now", CX, 200);
     } else {
       lcd.setTextColor(PILL_DIM, PAGE_BG);
       lcd.drawString("tap to close", CX, 190);
     }
     lcd.endWrite();
   }
-  // The ring empties from its end as the time runs out.
+  // The ring sweeps in, then empties from its end as the time runs out.
   const uint32_t total = pageAlert.until - pageAlert.since;
   const uint32_t left = pageAlert.until > now ? pageAlert.until - now : 0;
-  const int pct = (int)((uint64_t)left * 100 / max<uint32_t>(total, 1));
-  if (pct < pageAlert.ringShown) {
-    lcd.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(pct), volAngle(pageAlert.ringShown), RING_TRACK);
+  int pct = (int)((uint64_t)left * 100 / max<uint32_t>(total, 1));
+  const uint32_t age = now - pageAlert.since;
+  if (age < PAGE_RING_IN_MS) pct = min(pct, (int)(easeOut(age / (float)PAGE_RING_IN_MS) * 100));
+  if (pct != pageAlert.ringShown) {
+    ringPaint(pageAlert.ringShown, pct, accent);
     pageAlert.ringShown = pct;
   }
   if ((int32_t)(now - pageAlert.nextFrame) >= 0) {
@@ -996,8 +1347,8 @@ static void updatePageScreen() {
 // `shown` (declared with the other state, above) is what the overlay currently displays;
 // updateOverlay compares against it and redraws only the parts whose value changed. Every element
 // is drawn opaquely over its own area.
-// Pill helpers: one centred status line, or a value over a label. Long values (shortcut and track
-// names) drop to the smaller font and are cut to what fits the pill.
+// Card helpers: one centred status line, or a value over a label. Long values (shortcut and track
+// names) drop to a smaller font and are cut to what fits the card.
 static void pillStatus(OverlayState& s, const char* text) {
   s.pillLines = 1;
   snprintf(s.small, sizeof(s.small), "%s", text);
@@ -1013,7 +1364,7 @@ static void pillValue(OverlayState& s, const char* big, const char* small, uint1
 static void pillClock(OverlayState& s, const char* label = nullptr) {
   struct tm t;
   if (!localTime(t)) {
-    pillStatus(s, netCfg.ssid[0] ? "getting time..." : (s.alive ? "connected" : "waiting for PC app"));
+    pillStatus(s, netCfg.ssid[0] ? "getting time\xE2\x80\xA6" : (s.alive ? "connected" : "no PC app"));
     return;
   }
   char big[8], small[24];
@@ -1021,9 +1372,19 @@ static void pillClock(OverlayState& s, const char* label = nullptr) {
   else                   snprintf(big, sizeof(big), "%02d:%02d", t.tm_hour, t.tm_min);
   if (label) strlcpy(small, label, sizeof(small));
   else if (netSt.haveWeather && netCfg.weatherOn)
-    snprintf(small, sizeof(small), "%d%c %s", netSt.tempNow, netCfg.fahrenheit ? 'F' : 'C', weatherText(netSt.weatherCode));
+    snprintf(small, sizeof(small), "%d\xC2\xB0" "%c %s", netSt.tempNow, netCfg.fahrenheit ? 'F' : 'C', weatherText(netSt.weatherCode));
   else strftime(small, sizeof(small), "%a %b %d", &t);
   pillValue(s, big, small);
+}
+
+static const char* poseLabel(DogAnimId a) {
+  switch (a) {
+    case ANIM_RUN:   return "running";
+    case ANIM_WALK:  return "walking";
+    case ANIM_WAG:   return "wagging";
+    case ANIM_SLEEP: return "napping";
+    default:         return "sitting";
+  }
 }
 
 static OverlayState currentOverlay() {
@@ -1034,8 +1395,9 @@ static OverlayState currentOverlay() {
   s.menu = menu;
   s.menuMask = menuMask;
   s.micOff = s.alive && stMicMuted && stMicVolume >= 0;
-  s.edgeCol = s.alive ? PILL_EDGE : PILL_EDGE_IDLE;
-  const char* waiting = s.alive ? "connected" : "waiting for PC app";
+  s.fillCol = CARD;
+  s.pillKind = PK_VALUE;
+  const char* waiting = s.alive ? "connected" : "no PC app";
   const bool bt = !s.alive && bleConnected() && prefsData.bleOn;  // knob drives Bluetooth instead
   char buf[24];
 
@@ -1045,7 +1407,8 @@ static OverlayState currentOverlay() {
   switch (menu) {
     case MENU_CLOCK: {
       struct tm t;
-      if (localTime(t)) { s.ringVal = t.tm_min * 100 / 60; s.ringCol = RING_CLOCK; }
+      if (localTime(t)) { s.ringVal = t.tm_min * 100 / 60; }
+      s.ringCol = RING_CLOCK;
     } break;
     case MENU_VOLUME:
       s.ringVal = (haveStats && stVolume >= 0) ? stVolume : -1;
@@ -1063,27 +1426,30 @@ static OverlayState currentOverlay() {
       s.ringVal = friendCount > 0 ? (friendSel + 1) * 100 / friendCount : -1;
       s.ringCol = friendsOnline > 0 ? RING_GOOD : RING_MUTED;
       break;
-    default:  // Media and Dog have no gauge
+    default:  // Media and Winter have no gauge
       break;
   }
 
-  // Pill, most urgent first: an update in progress, the menu's name right after a swipe, a popup,
+  // Card, most urgent first: an update in progress, the menu's name right after a swipe, a popup,
   // a missed page, then the menu's own value.
   int updating = fwActive ? (int)(fwNext * 100 / max<uint32_t>(fwSize, 1)) : netSt.otaProgress;
   if (updating >= 0) {
     snprintf(buf, sizeof(buf), "%d%%", updating);
     pillValue(s, buf, "updating", PILL_ALERT);
-    s.edgeCol = PILL_ALERT;
+    s.fillCol = CARD_ALERT;
+    s.pillKind = PK_UPDATE;
     return s;
   }
   if (now < menuShowUntil) {
     static const char* const HINTS[MENU_COUNT] = {"& weather", "turn: volume", "press: mute", "turn: track",
                                                   "press: open", "press: page", "turn: pose"};
     pillValue(s, MENU_TITLES[menu], HINTS[menu], PILL_EDGE);
+    s.pillKind = PK_TITLE;
     return s;
   }
   if (popupShowing()) {
     pillValue(s, popup.big, popup.small, popup.col);
+    s.pillKind = PK_POPUP;
     return s;
   }
   if (missed.count) {  // until the Dial is next touched
@@ -1092,7 +1458,8 @@ static OverlayState currentOverlay() {
     else strlcpy(who, missed.from, sizeof(who));
     snprintf(when, sizeof(when), "paged %s", missed.when);
     pillValue(s, who, when, PILL_ALERT);
-    s.edgeCol = PILL_ALERT;
+    s.fillCol = CARD_ALERT;
+    s.pillKind = PK_MISSED;
     return s;
   }
   switch (menu) {
@@ -1104,10 +1471,11 @@ static OverlayState currentOverlay() {
         // volume pop-up while the knob is turning (or Windows changed it)
         if (stMuted) pillValue(s, "Muted", "volume", PILL_DIM);
         else { snprintf(buf, sizeof(buf), "%d%%", stVolume); pillValue(s, buf, "volume"); }
+        s.pillKind = PK_VALUE_ALT;
       } else if (haveStats) {
         char small[24];
-        snprintf(buf, sizeof(buf), "%d%%", (int)constrain(stCpuLoad, 0.0f, 100.0f));
-        snprintf(small, sizeof(small), "CPU   RAM %d%%", (int)stRamLoad);
+        snprintf(buf, sizeof(buf), "CPU %d%%", (int)constrain(stCpuLoad, 0.0f, 100.0f));
+        snprintf(small, sizeof(small), "RAM %d%%", (int)stRamLoad);
         pillValue(s, buf, small);
       } else pillClock(s, bt ? "BT volume" : nullptr);
       break;
@@ -1129,8 +1497,8 @@ static OverlayState currentOverlay() {
       if (shortcutCount == 0) pillStatus(s, s.alive ? "no shortcuts" : waiting);
       else {
         char small[24];
-        if (now < launchFlashUntil) snprintf(small, sizeof(small), "opening...");
-        else snprintf(small, sizeof(small), "%d / %d", shortcutSel + 1, shortcutCount);
+        if (now < launchFlashUntil) { snprintf(small, sizeof(small), "opening\xE2\x80\xA6"); s.pillKind = PK_VALUE_FLASH; }
+        else snprintf(small, sizeof(small), "%d of %d", shortcutSel + 1, shortcutCount);
         pillValue(s, shortcuts[shortcutSel], small, now < launchFlashUntil ? RING_LAUNCH : TFT_WHITE);
       }
       break;
@@ -1140,134 +1508,165 @@ static OverlayState currentOverlay() {
       else pillStatus(s, "set up in app");
       break;
     case MENU_DOG:
-      pillValue(s, DOG_ANIMS[curAnim].name, "turn: pose");
+      pillValue(s, "Winter", poseLabel(curAnim));
       break;
   }
   return s;
 }
 
 static void drawDot(const OverlayState& s) {
-  LCD.fillCircle(CX, 16, 5, s.alive ? rgb(0, 220, 90) : rgb(220, 60, 60));
+  auto& lcd = LCD;
+  lcd.startWrite();
+  lcd.fillCircle(CX, LINK_Y, 4, SKY);
+  lcd.fillCircle(CX, LINK_Y, 3, s.alive ? LINK_ON : LINK_OFF);
+  lcd.endWrite();
 }
 
-// One small dot per menu under the link dot; the current one is lit.
-static void drawMenuDots(const OverlayState& s) {
-  auto& lcd = LCD;
-  const int xAll = CX - (MENU_COUNT - 1) * 5;
+static int dotCount(uint8_t mask) {
   int n = 0;
-  for (int i = 0; i < MENU_COUNT; i++) if (s.menuMask & (1 << i)) n++;
-  const int x0 = CX - (n - 1) * 5;
-  lcd.startWrite();
-  lcd.fillRect(xAll - 4, MENU_DOTS_Y - 4, (MENU_COUNT - 1) * 10 + 9, 9, SKY);
+  for (int i = 0; i < MENU_COUNT; i++) if (mask & (1 << i)) n++;
+  return n;
+}
+static int dotIndex(uint8_t mask, uint8_t m) {
+  int k = 0;
+  for (int i = 0; i < m && i < MENU_COUNT; i++) if (mask & (1 << i)) k++;
+  return k;
+}
+
+// One small dot per menu under the link dot; the lit one is a short bar that glides (and stretches
+// while it moves) to the current menu.
+static void drawMenuDots() {
+  const int n = dotCount(shown.menuMask);
+  dotsSpr.fillSprite(SKY);
   if (n > 1) {  // a single menu needs no dots
-    for (int i = 0, k = 0; i < MENU_COUNT; i++) {
-      if (!(s.menuMask & (1 << i))) continue;
-      if (i == s.menu) lcd.fillCircle(x0 + k * 10, MENU_DOTS_Y, 3, PILL_EDGE);
-      else             lcd.fillCircle(x0 + k * 10, MENU_DOTS_Y, 2, rgb(90, 96, 130));
-      k++;
-    }
+    const int x0 = DOTS_W / 2 - (n - 1) * DOT_GAP / 2;
+    for (int k = 0; k < n; k++) dotsSpr.fillSmoothCircle(x0 + k * DOT_GAP, DOTS_H / 2, 2, DOT_IDLE);
+    const float lag = fabsf(dotsAnim.target - dotsAnim.pos);
+    const int len = 11 + (int)min(lag * DOT_GAP, 14.0f);
+    const int cx = x0 + (int)lroundf(dotsAnim.pos * DOT_GAP);
+    dotsSpr.fillSmoothRoundRect(cx - len / 2, 1, len, DOTS_H - 2, (DOTS_H - 2) / 2, PILL_EDGE);
   }
-  lcd.endWrite();
+  dotsSpr.pushSprite(&LCD, CX - DOTS_W / 2, MENU_DOTS_Y - DOTS_H / 2);
+}
+
+static void dotsStep(uint32_t now) {
+  DotsAnim& d = dotsAnim;
+  const int target = dotIndex(shown.menuMask, shown.menu);
+  if (target != d.target) { d.target = target; d.dirty = true; }
+  if (d.pos < 0) d.pos = target;
+  if (!d.dirty && d.pos == d.target) return;
+  if ((int32_t)(now - d.next) < 0) return;
+  d.next = now + ANIM_FRAME_MS;
+  const float diff = d.target - d.pos;
+  d.pos = fabsf(diff) < 0.04f ? d.target : d.pos + diff * 0.3f;
+  d.dirty = false;
+  drawMenuDots();
 }
 
 static void drawMicLabel(const OverlayState& s) {
   auto& lcd = LCD;
-  lcd.fillRect(CX - 30, MIC_LABEL_Y - 6, 60, 12, SKY);
+  lcd.fillRect(CX - 36, MIC_LABEL_Y - 8, 72, 15, SKY);
   if (!s.micOff) return;
-  lcd.setFont(&fonts::DejaVu9);
+  lcd.setFont(uiFont(F_LABEL));
   lcd.setTextDatum(middle_center);
   lcd.setTextColor(RING_BAD, SKY);
   lcd.drawString("MIC OFF", CX, MIC_LABEL_Y);
 }
 
-// Whole ring: the value arc and the rest of the track, side by side so nothing is drawn twice.
-static void drawRing(const OverlayState& s) {
-  auto& lcd = LCD;
-  lcd.startWrite();
-  if (s.ringVal > 0) {
-    lcd.fillArc(CX, CY, RING_OUT, RING_IN, RING_START, volAngle(s.ringVal), s.ringCol);
-    if (s.ringVal < 100) lcd.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(s.ringVal), RING_START + RING_SWEEP, RING_TRACK);
-  } else {
-    lcd.fillArc(CX, CY, RING_OUT, RING_IN, RING_START, RING_START + RING_SWEEP, RING_TRACK);
-  }
-  lcd.endWrite();
-}
-
-// Value changed (same colour): repaint only the slice between the old and new level.
-static void drawRingDelta(int from, int to, uint16_t col) {
-  from = max(from, 0); to = max(to, 0);
-  if (from == to) return;
-  if (to > from) LCD.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(from), volAngle(to), col);
-  else           LCD.fillArc(CX, CY, RING_OUT, RING_IN, volAngle(to), volAngle(from), RING_TRACK);
-}
-
-// Text in the largest of `fonts` (largest first) that fits maxW; in the last one, cut with "..".
-static void drawFitted(LovyanGFX& g, const char* text, int x, int y, int maxW,
-                       const lgfx::IFont* const* fonts, int nFonts) {
-  for (int i = 0; i < nFonts; i++) {
-    g.setFont(fonts[i]);
-    if (g.textWidth(text) <= maxW || i == nFonts - 1) break;
-  }
-  char buf[32];
-  strlcpy(buf, text, sizeof(buf));
-  if (g.textWidth(buf) > maxW) {
-    size_t n = strlen(buf);
-    while (n > 1) {
-      buf[--n] = 0;
-      while (n && buf[n - 1] == ' ') buf[--n] = 0;
-      char t[36];
-      snprintf(t, sizeof(t), "%s..", buf);
-      if (g.textWidth(t) <= maxW) { strlcpy(buf, t, sizeof(buf)); break; }
-    }
-  }
-  g.drawString(buf, x, y);
-}
-static const lgfx::IFont* const FONTS_BIG[]   = {&fonts::DejaVu24, &fonts::DejaVu18, &fonts::DejaVu12};
-static const lgfx::IFont* const FONTS_LINE[]  = {&fonts::DejaVu18, &fonts::DejaVu12};
-static const lgfx::IFont* const FONTS_SMALL[] = {&fonts::DejaVu12, &fonts::DejaVu9};
-
-static void drawPill(const OverlayState& s) {
-  pillSpr.fillSprite(GROUND);
-  pillSpr.fillRoundRect(0, 0, PILL_W, PILL_H, 12, rgb(8, 10, 16));
-  pillSpr.drawRoundRect(0, 0, PILL_W, PILL_H, 12, s.edgeCol);
+// One card's text, offset by (ox, oy) while it slides.
+static void pillText(const OverlayState& s, int ox, int oy) {
   pillSpr.setTextDatum(middle_center);
-  const int cx = PILL_W / 2, inner = PILL_W - 14;
+  const int cx = PILL_W / 2 + ox, inner = PILL_W - 18;
   if (s.pillLines == 1) {
     pillSpr.setTextColor(PILL_TEXT);
-    drawFitted(pillSpr, s.small, cx, PILL_H / 2, inner, FONTS_LINE, 2);
+    drawFitted(pillSpr, s.small, cx, PILL_H / 2 + oy, inner, FONTS_LINE, 2);
   } else {
     pillSpr.setTextColor(s.bigCol);
-    drawFitted(pillSpr, s.big, cx, 16, inner, FONTS_BIG, 3);
+    drawFitted(pillSpr, s.big, cx, 15 + oy, inner, FONTS_BIG, 4);
     pillSpr.setTextColor(PILL_LABEL);
-    drawFitted(pillSpr, s.small, cx, 33, inner, FONTS_SMALL, 2);
+    drawFitted(pillSpr, s.small, cx, 31 + oy, inner, FONTS_SMALL, 1);
+  }
+}
+
+// The card: a capsule with smooth edges; while a slide runs, the old text goes out as the new
+// text comes in.
+static void drawPill(const OverlayState& s) {
+  pillSpr.fillSprite(GROUND);
+  pillSpr.fillSmoothRoundRect(0, 0, PILL_W, PILL_H, PILL_H / 2, s.fillCol);
+  if (!pillAnim.on) {
+    pillText(s, 0, 0);
+  } else {
+    const float t = easeOut((millis() - pillAnim.start) / (float)PILL_SLIDE_MS);
+    pillSpr.setClipRect(10, 3, PILL_W - 20, PILL_H - 6);
+    pillText(pillAnim.from, -(int)lroundf(pillAnim.dx * t * PILL_W), -(int)lroundf(pillAnim.dy * t * PILL_H));
+    pillText(s, (int)lroundf(pillAnim.dx * (1 - t) * PILL_W), (int)lroundf(pillAnim.dy * (1 - t) * PILL_H));
+    pillSpr.clearClipRect();
+    if (t >= 1.0f) pillAnim.on = false;
   }
   pillSpr.pushSprite(&LCD, PILL_X, PILL_Y);
 }
 
+static void pillStep(uint32_t now) {
+  static uint32_t next = 0;
+  if (!pillAnim.on || (int32_t)(now - next) < 0) return;
+  next = now + ANIM_FRAME_MS;
+  drawPill(shown);
+}
+
+static void startSlide(const OverlayState& from, int dx, int dy) {
+  pillAnim.on = true;
+  pillAnim.dx = dx;
+  pillAnim.dy = dy;
+  pillAnim.start = millis();
+  pillAnim.from = from;
+}
+
 // Bring the overlay up to date, redrawing only what changed. The first call (or a forced one)
-// draws the whole screen once.
+// draws the whole screen once. The animations then run on their own (see animateOverlay).
 void updateOverlay(bool full) {
   OverlayState s = currentOverlay();
+  ringAnim.target = constrain(s.ringVal, 0, 100);
+  ringAnim.targetCol = s.ringCol;
+  ringAnim.targetMenu = s.menu;
   if (full || !shown.valid) {
+    pillAnim.on = false;
+    shown = s;
     drawScene();
     drawDogBox();
     drawDot(s);
-    drawMenuDots(s);
+    dotsAnim.target = dotIndex(s.menuMask, s.menu);
+    dotsAnim.pos = dotsAnim.target;
+    drawMenuDots();
     drawMicLabel(s);
-    drawRing(s);
+    ringBg = -1;
+    if (!ringAnim.drawn) {  // first time: the ring sweeps in from empty
+      ringAnim.val = 0;
+      ringAnim.col = s.ringCol;
+      ringAnim.menu = s.menu;
+      ringAnim.drawn = true;
+    }
+    ringDraw(ringAnim.val, ringAnim.col);
     drawPill(s);
-    shown = s;
     return;
   }
   if (s.alive != shown.alive) drawDot(s);
-  if (s.menu != shown.menu || s.menuMask != shown.menuMask) drawMenuDots(s);
   if (s.micOff != shown.micOff) drawMicLabel(s);
-  if (s.ringCol != shown.ringCol) drawRing(s);
-  else if (s.ringVal != shown.ringVal) drawRingDelta(shown.ringVal, s.ringVal, s.ringCol);
-  if (s.edgeCol != shown.edgeCol || s.pillLines != shown.pillLines ||
-      s.bigCol != shown.bigCol || strcmp(s.big, shown.big) != 0 || strcmp(s.small, shown.small) != 0)
-    drawPill(s);
+  if (s.menuMask != shown.menuMask) dotsAnim.dirty = true;
+  const bool cardChanged = s.fillCol != shown.fillCol || s.pillLines != shown.pillLines ||
+                           s.bigCol != shown.bigCol || s.pillKind != shown.pillKind ||
+                           strcmp(s.big, shown.big) != 0 || strcmp(s.small, shown.small) != 0;
+  if (s.menu != shown.menu) startSlide(shown, swipeAnim.dir, 0);       // to the next menu's card
+  else if (s.pillKind != shown.pillKind) startSlide(shown, 0, 1);      // new content rises in
   shown = s;
+  if (cardChanged && !pillAnim.on) drawPill(s);
+}
+
+// Every loop: let whatever is moving take its next step.
+static void animateOverlay(uint32_t now) {
+  ringStep(now);
+  dotsStep(now);
+  pillStep(now);
+  twinkle(now);
 }
 
 // ---- NFC -----------------------------------------------------------------------------------
@@ -1308,11 +1707,15 @@ void setup() {
   hw::begin();  // which board this is, then its screen, knob, button, touch (+ speaker, NFC on the Dial)
   LCD.setBrightness(160);
 
-  // The pill buffer first, while the heap is still in one piece.
+  // The card and dots buffers first, while the heap is still in one piece.
   pillSpr.setColorDepth(16);
   pillSpr.createSprite(PILL_W, PILL_H);
+  dotsSpr.setColorDepth(16);
+  dotsSpr.createSprite(DOTS_W, DOTS_H);
   for (size_t i = 0; i < sizeof(DOG_PALETTE) / sizeof(DOG_PALETTE[0]) && i < 256; i++)
     dogPal[i] = swap16(DOG_PALETTE[i]);
+  fontsBegin();
+  splash();
 
   snprintf(deviceId, sizeof(deviceId), "%s-%012llx", hw::boardId(), ESP.getEfuseMac());
   loadPrefs();
@@ -1375,6 +1778,13 @@ void loop() {
     }
     sendRotary((int)steps, enc / 4);
     hw::tone(6000, 6);
+    // No click or buzzer on the CrowPanel: each detent steps a light along its LEDs instead, in
+    // the colour of the menu's ring (Winter's and Media's, which have none, in the accent).
+    {
+      const uint16_t c = (menu == MENU_DOG || menu == MENU_MEDIA) ? PILL_EDGE : ringAnim.targetCol;
+      const uint32_t rgb = ((uint32_t)((c >> 11) << 3) << 16) | ((uint32_t)(((c >> 5) & 63) << 2) << 8) | ((c & 31) << 3);
+      for (long i = 0; i < labs(steps) && i < 5; i++) hw::ledsTick(steps > 0 ? 1 : -1, rgb, 255);
+    }
     if (menu == MENU_VOLUME) volShowUntil = millis() + VOL_POPUP_MS;  // show the level now; the PC's update follows
     menuShowUntil = 0;  // turning means you've found the menu: show its value
     dirty = true;
@@ -1427,6 +1837,9 @@ void loop() {
     if (abs(dx) > 40 || abs(dy) > 40) {
       if (abs(dx) > abs(dy)) {
         menu = nextMenu(menu, dx < 0 ? 1 : -1);
+        swipeAnim.on = true;  // Winter hops; the card, ring and dots follow in updateOverlay
+        swipeAnim.dir = dx < 0 ? 1 : -1;
+        swipeAnim.start = swipeAnim.next = millis();
         menuShowUntil = millis() + MENU_POPUP_MS;
         launchFlashUntil = 0;
         popup.until = 0;
@@ -1529,8 +1942,11 @@ void loop() {
   updateLeds();
 
   // A page owns the whole screen while it's up. Otherwise: the overlay only when something it shows
-  // may have changed, the dog box only on its own frames.
+  // may have changed (then its animations step on their own clocks), the dog box on its own frames
+  // and while it hops.
   if (pageAlert.on) { updatePageScreen(); return; }
   if (dirty) { updateOverlay(false); dirty = false; }
+  animateOverlay(now);
+  if (swipeStep(now)) newFrame = true;
   if (newFrame) drawDogBox();
 }

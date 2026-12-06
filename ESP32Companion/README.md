@@ -23,7 +23,7 @@ CPU/GPU/RAM/temperature and now-playing media back to the device for its display
 - **Now-playing media** via the Windows media session (works for Spotify, browsers, etc.).
 - **Windows controls**: Core Audio volume up/down/mute, media keys, launch apps, a small macro
   DSL, and arbitrary key sequences (system shortcuts).
-- **Dial menus**: the device switches menus itself (Volume, Launch, Media, Dog) and tags each
+- **Dial menus**: the device switches menus itself (Volume, Launch, Media, Winter) and tags each
   input with the menu, so each menu can map the knob and press differently. The **Launch** menu
   opens your own shortcuts (programs, folders, URLs), edited in Settings.
 - **Microphone**: the Dial's Mic menu mutes/unmutes the default microphone (and the default
@@ -87,7 +87,7 @@ Swipe left/right on the Dial to switch menus. Out of the box:
 | Media   | next / previous track | play / pause            |
 | Launch  | pick a shortcut       | open it on the PC       |
 | Friends | scroll who's online   | page your group         |
-| Dog     | change the dog's pose | the dog wags            |
+| Winter  | change Winter's pose  | Winter wags             |
 
 A long press in any menu opens Settings. Edit the Launch list under **Shortcuts** (Name shown on
 the Dial, Target = program name, full path, folder or URL; the first eight are sent).
@@ -104,7 +104,7 @@ All in Settings; the app sends them to the Dial when it connects (and whenever y
   secret) and the **Name** they see.
 - **QuietHours** — hours when the Dial doesn't beep for pages (they still show on screen).
 - **Bluetooth** — the Dial pairs as a Bluetooth media remote whenever this app isn't connected.
-- **Leds** (Dog & Dial → LEDs) — the CrowPanel's five RGB LEDs on/off and their brightness
+- **Leds** (Winter & Dial → LEDs) — the CrowPanel's five RGB LEDs on/off and their brightness
   (1-100 %); sent as `ledOn` / `ledBright`. The M5 Dial has no LEDs and ignores them.
 - **Friends** — a free Steam Web API key + your 64-bit Steam ID, and any game **Servers**
   (`minecraft` or `source`, host, port).
