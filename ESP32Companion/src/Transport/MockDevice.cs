@@ -6,9 +6,9 @@ namespace ESP32Companion.Transport;
 /// <summary>
 /// Simulates the ESP32-S3 device on the far end of a <see cref="LoopbackTransport"/>.
 /// It performs the firmware side of the handshake (replies to Probe / boot-sends Hello),
-/// decodes the stats/media/display/settings/friends frames the PC sends (recording the latest of
+/// decodes the stats/media/display/settings frames the PC sends (recording the latest of
 /// each for assertions), accepts a firmware update over USB like firmware 1.4 does (checking the
-/// MD5), and can emit rotary/button/touch/NFC input and status reports on demand.
+/// MD5), and can emit rotary/button/touch input and status reports on demand.
 ///
 /// Used by the self-test and the "mock device" tray mode so the app can be exercised
 /// end-to-end with no hardware present.
@@ -27,7 +27,6 @@ public sealed class MockDevice
     public DisplayMessage? LastDisplay { get; private set; }
     public MenuMessage? LastMenu { get; private set; }
     public SettingsMessage? LastSettings { get; private set; }
-    public FriendsMessage? LastFriends { get; private set; }
     /// <summary>The last firmware image received over USB and accepted (MD5 matched).</summary>
     public byte[]? InstalledImage { get; private set; }
     /// <summary>Test hook: drop the ack of this many chunks, to exercise the PC's resend.</summary>
@@ -86,9 +85,6 @@ public sealed class MockDevice
                     break;
                 case MessageType.Settings:
                     LastSettings = ProtocolJson.Deserialize<SettingsMessage>(frame.Payload);
-                    break;
-                case MessageType.Friends:
-                    LastFriends = ProtocolJson.Deserialize<FriendsMessage>(frame.Payload);
                     break;
                 case MessageType.FwBegin:
                 case MessageType.FwChunk:
@@ -149,9 +145,6 @@ public sealed class MockDevice
 
     public void EmitTouchSwipe(string dir)
         => Send(MessageType.Input, new InputMessage { Src = "touch", Action = "swipe", Dir = dir });
-
-    public void EmitNfc(string uid, string? menu = null)
-        => Send(MessageType.Input, new InputMessage { Src = "nfc", Uid = uid, Menu = menu });
 
     public void EmitStatus(DeviceStatusMessage status) => Send(MessageType.Status, status);
 }

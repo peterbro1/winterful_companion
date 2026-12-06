@@ -12,7 +12,7 @@ namespace ESP32Companion.App;
 
 /// <summary>
 /// The application core: it owns and wires together the device link, system monitoring, media
-/// info, Windows controls, friends/game-server status, firmware and app updates, and optional
+/// info, Windows controls, firmware and app updates, and optional
 /// integrations. The tray and config UI talk only to this class.
 ///
 /// Lifecycle: <see cref="Start"/> brings up the device link, the monitoring/stats push loop, and
@@ -27,7 +27,6 @@ public sealed class CompanionService : IDisposable
     public IntegrationHost Integrations { get; }
     public WeatherIntegration Weather { get; }
     public WindowsNotificationIntegration Notifications { get; }
-    public FriendsService Friends { get; }
 
     private readonly SystemMonitor _monitor;
     private readonly MediaInfoProvider _media = new();
@@ -50,7 +49,7 @@ public sealed class CompanionService : IDisposable
     public event Action? DeviceConnected;
     public event Action? DeviceDisconnected;
     public event Action<string>? Log;
-    /// <summary>The Dial's Wi-Fi / Bluetooth / pager state changed (see <see cref="DialStatusText"/>).</summary>
+    /// <summary>The Dial's Wi-Fi / pager state changed (see <see cref="DialStatusText"/>).</summary>
     public event Action? DialStatusChanged;
     /// <summary>A newer app was installed and started; the tray should exit so it can take over.</summary>
     public event Action<string>? AppUpdateInstalled;
@@ -84,12 +83,6 @@ public sealed class CompanionService : IDisposable
         Router.Log += s => Log?.Invoke($"[action] {s}");
         // Volume changes from the Dial are shown on it straight away, not on the next stats tick.
         Router.VolumeChanged += PushVolume;
-        Router.NewNfcTag += uid => Notification?.Invoke("New NFC tag",
-            $"New NFC tag {uid} added — set what it opens in Settings > NfcTags.");
-
-        Friends = new FriendsService(config.Friends);
-        Friends.Log += s => Log?.Invoke($"[friends] {s}");
-        Friends.Updated += m => { if (Link.IsConnected && !UpdatingFirmware) Link.SendFriends(m); };
 
         Notifications = new WindowsNotificationIntegration(
             () => config.Integrations.WindowsNotifications,
@@ -137,7 +130,6 @@ public sealed class CompanionService : IDisposable
 
         Link.Start();
         Integrations.Start();
-        Friends.Start();
 
         _statsTimer = new System.Threading.Timer(_ => PushStats(), null,
             dueTime: 1000, period: Math.Max(250, Config.Monitoring.PollIntervalMs));
@@ -156,8 +148,8 @@ public sealed class CompanionService : IDisposable
         DeviceConnected?.Invoke();
         Notifications.Notify("ESP32 Companion", $"Connected to {hello.Dev ?? "device"} (fw {hello.Fw ?? "?"}).");
 
-        // Send the initial display preferences, the Launch-menu shortcuts, the settings the Dial
-        // keeps in flash, and the last friends list.
+        // Send the initial display preferences, the Launch-menu shortcuts and the settings the Dial
+        // keeps in flash.
         Link.SendDisplay(new DisplayMessage
         {
             Brightness = Config.Display.Brightness,
@@ -166,7 +158,6 @@ public sealed class CompanionService : IDisposable
         });
         PushMenu();
         PushSettings();
-        if (Friends.Latest is { } friends) Link.SendFriends(friends);
 
         if (Config.Updates.AutoUpdateDevice && !string.IsNullOrWhiteSpace(hello.Fw))
             ThreadPool.QueueUserWorkItem(_ => UpdateDevice(hello.Fw, force: false));
@@ -184,13 +175,16 @@ public sealed class CompanionService : IDisposable
         });
     }
 
-    /// <summary>The settings the Dial keeps in flash (Wi-Fi, clock, weather, pager, quiet hours, Bluetooth, online updates).</summary>
+    /// <summary>The settings the Dial keeps in flash (Wi-Fi, clock, weather, pager, quiet hours, screens, LEDs, online updates).</summary>
     public SettingsMessage BuildSettings()
     {
         var weather = Config.Integrations.Weather;
         var city = weather.City.Trim();
         var repo = Config.Updates.EffectiveRepo;
         var ssid = Config.Wifi.Ssid.Trim();
+        var pagerUrl = Config.Pager.ServerUrl.Trim().TrimEnd('/');
+        var pagerGroup = Config.Pager.Group.Trim();
+        bool pagerSet = pagerUrl.Length > 0 && pagerGroup.Length > 0;
         return new SettingsMessage
         {
             Epoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
@@ -202,11 +196,13 @@ public sealed class CompanionService : IDisposable
             Lat = Math.Round(weather.Latitude, 4),
             Lon = Math.Round(weather.Longitude, 4),
             Fahrenheit = string.Equals(weather.Units, "fahrenheit", StringComparison.OrdinalIgnoreCase),
-            PagerOn = Config.Pager.Enabled && !string.IsNullOrWhiteSpace(Config.Pager.ServerUrl),
-            Group = Config.Pager.Group.Trim(),
-            Name = Config.Pager.NameFor(Link.Device?.Id),
-            PagerUrl = Config.Pager.ServerUrl.Trim().TrimEnd('/'),
-            BleOn = Config.Bluetooth.Enabled,
+            // The pager lives on the Dial: send only what this app has set (see SettingsMessage).
+            // Turning it off here always reaches the Dial; a server + group set here replace the
+            // Dial's; with neither set, the Dial keeps the ones it was set up with.
+            PagerOn = !Config.Pager.Enabled ? false : pagerSet ? true : null,
+            Group = Config.Pager.Enabled && pagerSet ? pagerGroup : null,
+            PagerUrl = Config.Pager.Enabled && pagerSet ? pagerUrl : null,
+            Name = Config.Pager.NameFor(Link.Device?.Id) is { Length: > 0 } pagerName ? pagerName : null,
             QuietFrom = Config.QuietHours.Enabled ? Math.Clamp(Config.QuietHours.From, 0, 23) : -1,
             QuietTo = Config.QuietHours.Enabled ? Math.Clamp(Config.QuietHours.To, 0, 23) : -1,
             Menus = Config.Screens.Mask(),
@@ -234,7 +230,7 @@ public sealed class CompanionService : IDisposable
 
     private void OnInput(InputMessage input)
     {
-        Log?.Invoke($"[input] {input.Src} {input.Action ?? input.Delta?.ToString() ?? input.Uid ?? ""} {input.Dir ?? ""}".Trim());
+        Log?.Invoke($"[input] {input.Src} {input.Action ?? input.Delta?.ToString() ?? ""} {input.Dir ?? ""}".Trim());
         Router.Handle(input);
     }
 
@@ -284,7 +280,7 @@ public sealed class CompanionService : IDisposable
         stats.MicMuted = stats.MicVolume is not null && _volume.IsMicMuted();
     }
 
-    /// <summary>One line for the tray and Settings, e.g. "Dial Wi-Fi: connected (192.168.1.20) · Bluetooth: ready".</summary>
+    /// <summary>One line for the tray and Settings, e.g. "Dial Wi-Fi: connected (192.168.1.20) · Pager: connected".</summary>
     public string? DialStatusText
     {
         get
@@ -294,7 +290,6 @@ public sealed class CompanionService : IDisposable
             var parts = new List<string>
             {
                 s.Wifi == "connected" && !string.IsNullOrEmpty(s.Ip) ? $"Wi-Fi: connected ({s.Ip})" : $"Wi-Fi: {s.Wifi ?? "off"}",
-                $"Bluetooth: {s.Ble ?? "off"}",
             };
             if (s.Pager is { Length: > 0 } pager && pager != "off") parts.Add($"Pager: {pager}");
             if (!string.IsNullOrEmpty(s.Ota)) parts.Add($"firmware {s.Ota} available");
@@ -470,7 +465,6 @@ public sealed class CompanionService : IDisposable
         _statsTimer?.Dispose();
         _settingsTimer?.Dispose();
         _updateTimer?.Dispose();
-        try { Friends.Dispose(); } catch { }
         try { Link.Dispose(); } catch { }
         try { Integrations.Dispose(); } catch { }
         try { _monitor.Dispose(); } catch { }

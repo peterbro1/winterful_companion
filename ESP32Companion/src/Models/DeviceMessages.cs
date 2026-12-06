@@ -14,7 +14,7 @@ public enum MessageType : byte
     Input = 0x02,
     Ack   = 0x03,
     Log   = 0x04,
-    Status = 0x05, // the Dial's Wi-Fi / Bluetooth / pager / online-update state, sent on change
+    Status = 0x05, // the Dial's Wi-Fi / pager / online-update state, sent on change
 
     // Outbound: PC → device
     Probe    = 0x80, // handshake probe sent to an unidentified port
@@ -25,8 +25,8 @@ public enum MessageType : byte
     Display  = 0x85,
     Ping     = 0x86,
     Menu     = 0x87, // names of the Launch-menu shortcuts
-    Settings = 0x88, // Wi-Fi, clock, weather, pager and Bluetooth settings the Dial keeps in flash
-    Friends  = 0x89, // Steam friends online and game-server status
+    Settings = 0x88, // Wi-Fi, clock, weather and pager settings the Dial keeps in flash
+    // 0x89 was Friends (the Steam friends list, removed); not reused.
     FwBegin  = 0x8A, // firmware update over USB: start (size, md5, version)
     FwChunk  = 0x8B, // binary: 4-byte LE offset + up to 1000 bytes of image
     FwEnd    = 0x8C, // finish: device checks the MD5 and reboots into the new image
@@ -67,7 +67,7 @@ public sealed class HelloMessage
 /// <summary>A normalized input event from the device.</summary>
 public sealed class InputMessage
 {
-    /// <summary>"rotary" | "button" | "touch" | "nfc".</summary>
+    /// <summary>"rotary" | "button" | "touch".</summary>
     public string Src { get; set; } = "";
 
     // rotary
@@ -84,13 +84,10 @@ public sealed class InputMessage
     /// <summary>swipe direction: "left"|"right"|"up"|"down".</summary>
     public string? Dir { get; set; }
 
-    /// <summary>The Dial menu the input happened in ("clock", "volume", "mic", "media", "launch", "friends", "dog"); selects per-menu bindings.</summary>
+    /// <summary>The Dial menu the input happened in ("clock", "volume", "mic", "media", "launch", "friends" (the Page screen), "dog"); selects per-menu bindings.</summary>
     public string? Menu { get; set; }
     /// <summary>Launch menu: index of the selected shortcut (into the list sent in <see cref="MenuMessage"/>).</summary>
     public int? Item { get; set; }
-
-    /// <summary>nfc: the tapped tag's UID as hex, e.g. "04A1B2C3D4".</summary>
-    public string? Uid { get; set; }
 }
 
 public sealed class AckMessage
@@ -109,7 +106,6 @@ public sealed class DeviceStatusMessage
 {
     public string? Wifi { get; set; }   // "off" | "connecting" | "connected" | "failed"
     public string? Ip { get; set; }
-    public string? Ble { get; set; }    // "off" | "ready" | "connected"
     public string? Pager { get; set; }  // "off" | "connected"
     /// <summary>A newer firmware version the Dial found online, if any.</summary>
     public string? Ota { get; set; }
@@ -163,7 +159,7 @@ public sealed class MenuMessage
 }
 
 /// <summary>
-/// Everything the Dial keeps in flash so its clock, weather, pager and Bluetooth remote work
+/// Everything the Dial keeps in flash so its clock, weather and pager work
 /// with the PC off. Flat on purpose: every key is unique, so the firmware scans it without a JSON
 /// library. Property order is the wire order.
 /// </summary>
@@ -177,29 +173,18 @@ public sealed class SettingsMessage
     public double Lat { get; set; }
     public double Lon { get; set; }
     public bool Fahrenheit { get; set; }
-    public bool PagerOn { get; set; }
-    public string Group { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string PagerUrl { get; set; } = "";  // the pager relay server (HTTPS)
-    public bool BleOn { get; set; }
+    // Pager: each key is only sent when this app has it set; an omitted key keeps what the Dial
+    // has saved, so a Dial set up on one PC keeps its group, server and name on another.
+    public bool? PagerOn { get; set; }
+    public string? Group { get; set; }
+    public string? Name { get; set; }
+    public string? PagerUrl { get; set; }       // the pager relay server (HTTPS)
     public int QuietFrom { get; set; } = -1;   // quiet hours (no beeps for pages), -1 = off
     public int QuietTo { get; set; } = -1;
-    public int Menus { get; set; } = 0x7F;    // screens shown, bit n = menu n (clock, volume, mic, media, launch, friends, dog)
+    public int Menus { get; set; } = 0x7F;    // screens shown, bit n = menu n (clock, volume, mic, media, launch, page, dog)
     public bool LedOn { get; set; } = true;    // CrowPanel notification LEDs (ignored on the M5 Dial)
     public int LedBright { get; set; } = 40;   // their brightness, 1-100 %
     public string OtaUrl { get; set; } = "";   // online update manifest; empty = no check
-}
-
-/// <summary>Friends online and game servers, friends first; at most eight entries.</summary>
-public sealed class FriendsMessage
-{
-    public List<string> Names { get; set; } = new();
-    /// <summary>Per entry: the game, "online", or "players/max" / "down" for a server.</summary>
-    public List<string> Info { get; set; } = new();
-    /// <summary>How many friends are online.</summary>
-    public int Online { get; set; }
-    /// <summary>A friend who just came online (shown once on the Dial), or null.</summary>
-    public string? Joined { get; set; }
 }
 
 /// <summary>Starts a firmware update over USB.</summary>

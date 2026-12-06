@@ -12,7 +12,7 @@ namespace ESP32Companion.UI;
 
 /// <summary>
 /// Settings window. Tabs with plain fields for what people actually change (Wi-Fi, weather city,
-/// pager, the Dial's screens and quiet hours, Steam friends, shortcuts, NFC tags, updates), and an Advanced tab with
+/// pager, the Dial's screens and quiet hours, shortcuts, updates), and an Advanced tab with
 /// a PropertyGrid over the whole <see cref="AppConfig"/> (serial, monitoring, bindings, ...).
 /// Edits apply to a clone; the fields and the grid are synced when you switch tabs, and
 /// <b>Save</b> raises <see cref="Saved"/>.
@@ -45,20 +45,13 @@ public sealed class ConfigForm : Form
     // Winter & Dial
     private readonly CheckBox _quiet = new() { Text = "Quiet hours: no beeps", AutoSize = true };
     private readonly NumericUpDown _quietFrom = Hour(), _quietTo = Hour();
-    private readonly CheckBox _bluetooth = new() { Text = "Bluetooth media remote when this app isn't running", AutoSize = true };
-    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Winter" };
+    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Page", "Winter" };
     private readonly CheckBox[] _screens = ScreenNames.Select(n => new CheckBox { Text = n, AutoSize = true }).ToArray();
     private readonly CheckBox _ledsOn = new() { Text = "LEDs on", AutoSize = true };
     private readonly NumericUpDown _ledBright = new() { Minimum = 1, Maximum = 100, Increment = 5, Width = 56 };
 
-    // Friends
-    private readonly TextBox _steamKey = Field(password: true);
-    private readonly TextBox _steamId = Field();
-    private readonly DataGridView _servers = Grid();
-
-    // Lists
+    // Shortcuts
     private readonly DataGridView _shortcuts = Grid();
-    private readonly DataGridView _nfc = Grid();
 
     // Updates
     private readonly CheckBox _autoApp = new() { Text = "Update this app automatically", AutoSize = true };
@@ -89,14 +82,11 @@ public sealed class ConfigForm : Form
         _tabs.TabPages.Add(GeneralTab());
         _tabs.TabPages.Add(PagerTab());
         _tabs.TabPages.Add(DogTab());
-        _tabs.TabPages.Add(FriendsTab());
         _tabs.TabPages.Add(ListTab("Shortcuts", _shortcuts,
             "The Dial's Launch menu: turn to pick, press to open. The first 8 are shown. Target is a " +
-            "program name (chrome), a full path, a folder or a web address.",
+            "program name (chrome), a full path, a folder or a web address; Arguments are passed to it. " +
+            "Both may use variables such as %LocalAppData%.",
             Button("Add program…", (_, _) => AddProgram())));
-        _tabs.TabPages.Add(ListTab("NFC tags", _nfc,
-            "Tap a tag on the Dial and it appears here as \"New tag\". Give it a name and a Target " +
-            "(a program, path, folder or web address) and tapping it opens that."));
         _tabs.TabPages.Add(UpdatesTab());
 
         _grid = new PropertyGrid { Dock = DockStyle.Fill, SelectedObject = _working, PropertySort = PropertySort.Categorized };
@@ -162,7 +152,7 @@ public sealed class ConfigForm : Form
     private TabPage PagerTab()
     {
         var t = Page("Pager");
-        t.Hint("Press the knob in the Dial's Friends menu to send \"wanna play?\" to everyone with the same group " +
+        t.Hint("Press the knob on the Dial's Page screen to send \"wanna play?\" to everyone with the same group " +
                "code. Pages go through your pager server (PagerServer in the project, behind a Cloudflare tunnel).");
         t.Add(_pagerOn);
         t.Row("Server address", _pagerUrl, Button("Test", async (_, _) => await TestPagerServer()));
@@ -170,7 +160,9 @@ public sealed class ConfigForm : Form
         t.Row("Group code", _group,
             Button("Copy", (_, _) => { if (_group.Text.Length > 0) Clipboard.SetText(_group.Text); }),
             Button("New code", (_, _) => _group.Text = PagerConfig.NewGroup()));
-        t.Hint("Share the group code with your friends; it's the group's password.");
+        t.Hint("Share the group code with your friends; it's the group's password. The Dial saves the server, " +
+               "code and name itself: leave them empty here and it keeps the ones it was set up with, so you can " +
+               "set up a Dial on your PC and give it away ready to page."); 
         t.Row("Your name", _name);
         t.Row("This dial's name", _dialName);
         t.Add(_dialNameHint);
@@ -191,34 +183,12 @@ public sealed class ConfigForm : Form
               new Label { Text = ":00", AutoSize = true, Anchor = AnchorStyles.Left });
         t.Hint("Pages still show on the screen, silently; a page nobody answered stays on the Dial " +
                "as \"paged at ...\" until you touch it.");
-        t.Section("Bluetooth");
-        t.Add(_bluetooth);
-        t.Hint("Pair \"M5 Dial\" (a CrowPanel shows up as \"Dog Dial\") from a laptop, Mac or phone; Volume and Media " +
-               "then control it whenever this app isn't connected.");
         t.Section("LEDs");
         t.Add(_ledsOn);
         t.Row("Brightness", _ledBright, new Label { Text = "%", AutoSize = true, Anchor = AnchorStyles.Left });
         t.Hint("Only the CrowPanel has LEDs (the M5 Dial has none). They stay off unless something needs you: " +
                "green while a friend's page is up, a gold flash when a friend is in, slow amber for a page you " +
                "missed, blue while an update installs. Dimmer in quiet hours.");
-        return t.Tab;
-    }
-
-    private TabPage FriendsTab()
-    {
-        var t = Page("Friends");
-        t.Hint("The Dial's Friends menu shows which Steam friends are online and what they're playing, plus your game servers.");
-        var link = new LinkLabel { Text = "Get a free Steam Web API key", AutoSize = true };
-        link.LinkClicked += (_, _) => Open("https://steamcommunity.com/dev/apikey");
-        t.Row("Steam API key", _steamKey, link);
-        t.Row("Your Steam ID", _steamId);
-        t.Hint("Your 64-bit Steam ID (17 digits, e.g. from your profile URL). Your friends list must be public.");
-        t.Section("Game servers");
-        t.Hint("Kind is minecraft or source (CS2, TF2, Rust, ...). Port: 25565 for Minecraft, usually 27015 for Source.");
-        _servers.Height = 160;
-        _servers.Dock = DockStyle.None;
-        _servers.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
-        t.Add(_servers, fill: true);
         return t.Tab;
     }
 
@@ -276,18 +246,12 @@ public sealed class ConfigForm : Form
         _ledsOn.Checked = c.Leds.Enabled;
         _ledBright.Value = Math.Clamp(c.Leds.Brightness, 1, 100);
 
-        _bluetooth.Checked = c.Bluetooth.Enabled;
         _quiet.Checked = c.QuietHours.Enabled;
         _quietFrom.Value = Math.Clamp(c.QuietHours.From, 0, 23);
         _quietTo.Value = Math.Clamp(c.QuietHours.To, 0, 23);
 
-        _steamKey.Text = c.Friends.SteamApiKey;
-        _steamId.Text = c.Friends.SteamId;
-
-        // The grids edit the config's own lists (BindingList wraps, it doesn't copy).
-        Bind(_servers, c.Friends.Servers);
+        // The grid edits the config's own list (BindingList wraps, it doesn't copy).
         Bind(_shortcuts, c.Shortcuts);
-        Bind(_nfc, c.NfcTags);
 
         _autoApp.Checked = c.Updates.AutoUpdateApp;
         _autoDial.Checked = c.Updates.AutoUpdateDevice;
@@ -300,7 +264,7 @@ public sealed class ConfigForm : Form
 
     private void StoreFields()
     {
-        foreach (var g in new[] { _servers, _shortcuts, _nfc }) g.EndEdit();
+        _shortcuts.EndEdit();
         var c = _working;
         c.StartWithWindows = _startup.Checked;
         c.Wifi.Ssid = _ssid.Text.Trim();
@@ -330,13 +294,9 @@ public sealed class ConfigForm : Form
         c.Leds.Enabled = _ledsOn.Checked;
         c.Leds.Brightness = (int)_ledBright.Value;
 
-        c.Bluetooth.Enabled = _bluetooth.Checked;
         c.QuietHours.Enabled = _quiet.Checked;
         c.QuietHours.From = (int)_quietFrom.Value;
         c.QuietHours.To = (int)_quietTo.Value;
-
-        c.Friends.SteamApiKey = _steamKey.Text.Trim();
-        c.Friends.SteamId = _steamId.Text.Trim();
 
         c.Updates.AutoUpdateApp = _autoApp.Checked;
         c.Updates.AutoUpdateDevice = _autoDial.Checked;
@@ -358,11 +318,9 @@ public sealed class ConfigForm : Form
             MessageBox.Show(this, "Keep at least one screen on.", "Screens", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        // Drop rows left empty in the grids (on the copy: the grids are bound to _working's lists).
+        // Drop rows left empty in the grid (on the copy: the grid is bound to _working's list).
         var saved = Clone(_working);
         saved.Shortcuts.RemoveAll(s => string.IsNullOrWhiteSpace(s.Target));
-        saved.Friends.Servers.RemoveAll(s => string.IsNullOrWhiteSpace(s.Host));
-        saved.NfcTags.RemoveAll(t => string.IsNullOrWhiteSpace(t.Uid));
         Saved?.Invoke(saved);
         Close();
     }
@@ -504,11 +462,6 @@ public sealed class ConfigForm : Form
         {
             return null;
         }
-    }
-
-    private static void Open(string url)
-    {
-        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
     }
 
     // ---- status line ---------------------------------------------------

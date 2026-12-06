@@ -52,7 +52,7 @@ Offset  Size  Field
 | PC→ | —         | `0x84` | retired (was `RgbState`, RGB lighting; removed). Not reused.               |
 | PC→ | `Display` | `0x85` | `{ "brightness":80, "theme":"dark", "screen":"stats" }`                     |
 | PC→ | `Ping`    | `0x86` | `{}`                                                                        |
-| PC→ | `Menu`    | `0x87` | `{ "shortcuts":["Chrome","Explorer","Calculator","Task Mgr"] }` — Launch-menu names, max 8, in order |
+| PC→ | `Menu`    | `0x87` | `{ "shortcuts":["Overwatch","Discord","Chrome"] }` — Launch-menu names, max 8, in order |
 
 Unknown/absent JSON fields are tolerated (missing values decode to null/0).
 
@@ -88,9 +88,9 @@ All additive; older firmware ignores the new types and fields.
 
 | Dir | Name       | type   | Payload |
 |-----|------------|--------|---------|
-| →PC | `Status`   | `0x05` | `{ "wifi":"off\|connecting\|connected\|failed", "ip":"192.168.1.20", "ble":"off\|ready\|connected", "pager":"off\|connected", "ota":"1.4.1" }` — sent on change; `ota` = newer version found online, absent if none |
+| →PC | `Status`   | `0x05` | `{ "wifi":"off\|connecting\|connected\|failed", "ip":"192.168.1.20", "pager":"off\|connected", "ota":"1.4.1" }` — sent on change; `ota` = newer version found online, absent if none |
 | PC→ | `Settings` | `0x88` | flat JSON, see below; device keeps it in flash so Wi-Fi, clock, weather and pager work with the PC off |
-| PC→ | `Friends`  | `0x89` | `{ "names":["Alex","Sam","Minecraft"], "info":["Valorant","online","3/20"], "online":2, "joined":"Alex" }` |
+| PC→ | `Friends`  | `0x89` | retired in fw 1.4.6 (was the Steam friends list); the Dial ignores it |
 | PC→ | `FwBegin`  | `0x8A` | `{ "size":714896, "md5":"<32 hex>", "version":"1.4.0" }` |
 | PC→ | `FwChunk`  | `0x8B` | **binary**: 4-byte little-endian offset, then up to 1000 bytes of image |
 | PC→ | `FwEnd`    | `0x8C` | `{}` |
@@ -105,23 +105,23 @@ last keyboard/mouse input on the PC; the dog dozes off when you've been away a w
 { "epoch":1762300000, "utcOffset":-480,          // PC clock (unix seconds) + local offset, minutes
   "ssid":"Home", "pass":"secret",                 // empty ssid = no Wi-Fi; "pass" omitted = keep stored
   "weatherOn":true, "lat":47.61, "lon":-122.33, "fahrenheit":true,
-  "pagerOn":true, "group":"k3x9q2ab7m4p", "name":"Sam", "pagerUrl":"https://pager.example.com",
-  "bleOn":true,                                   // Bluetooth media remote when the app isn't connected
+  "pagerOn":true, "group":"k3x9q2ab7m4p", "name":"Sam", "pagerUrl":"https://pager.example.com",  // each omitted unless set in the app: the Dial keeps its own (app 1.4.6+)
   "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps for pages (-1 = off)
-  "menus":127,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends, dog
+  "menus":127,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends (the Page screen), dog (Winter)
   "ledOn":true, "ledBright":40,                   // CrowPanel LEDs on/off + brightness 1-100 % (fw 1.4.4+; M5 Dial ignores)
   "otaUrl":"https://.../manifest.json" }          // empty = no online update check
 ```
 
 Keys are unique across the object so the device can scan it flat. Older apps also sent `petOn`,
-`stand` and `water`; current firmware ignores them.
+`stand`, `water` and `bleOn`; current firmware ignores them.
 The OTA manifest is `{ "version":"1.4.1", "url":"https://.../firmware.bin" }`; with a GitHub repo set in the app,
 `otaUrl` is `https://github.com/<owner>/<repo>/releases/latest/download/manifest.json`.
 
 `ledOn` / `ledBright` drive the CrowPanel's five RGB LEDs, which are notification lights only (off
 when nothing is happening): a green chase while a "wanna play?" page is on screen, a short gold
 flash for a friend's "I'm in", a slow dim amber breathe while a missed page is waiting, a blue
-progress fill while a firmware update installs, and a brief dim blink on a knob press. Quiet hours
+progress fill while a firmware update installs, a light stepping one LED along per knob click, and a
+brief dim blink on a knob press. Quiet hours
 cap them at 8 %. The Dial stores them in flash under its own keys (not inside the `prefs` blob).
 
 **Pager relay** (`server/pager_server.py`, run on your own server behind a Cloudflare tunnel; all
@@ -136,12 +136,9 @@ HTTPS, JSON bodies, the group code is the shared secret):
   page as "paged at ..." until it is next touched. "play" pages are limited to one per
   5 s per device; "ok" answers aren't limited.
 
-**Friends**: up to 8 entries, friends first then game servers; `info` is the game, "online", or
-"players/max" for a server ("down" if unreachable). `online` = friends online. `joined` (optional)
-names a friend who just came online; the Dial pops it up once.
-
-**Input** adds `{ "src":"nfc", "uid":"04A1B2C3D4", "menu":"..." }` when an NFC tag is tapped on
-the Dial. Menus are now `clock`, `volume`, `mic`, `media`, `launch`, `friends`, `dog`.
+Menus are now `clock`, `volume`, `mic`, `media`, `launch`, `friends`, `dog` (`friends` is the Page
+screen and `dog` is Winter; the names stay for compatibility). Firmware before 1.4.6 also sent
+`{ "src":"nfc", ... }` inputs and accepted the `Friends` list; both are gone.
 
 **Firmware update over USB** (fw ≥ 1.4): `FwBegin` → Ack `{ok, re:138}` (or `ok:false, err`).
 Then each `FwChunk` → Ack `{ok, re:139, off:<next offset expected>}`; the PC sends the next chunk

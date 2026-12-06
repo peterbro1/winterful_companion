@@ -242,7 +242,7 @@ public sealed class DeviceLink : IDisposable
                     _helloGate?.Set();
                     // A Hello on an open link means the Dial restarted (after a firmware update, or a
                     // reset that doesn't drop USB): the port never closed, so re-run the handshake to
-                    // give it its settings, shortcuts and friends again. Off the read thread.
+                    // give it its settings and shortcuts again. Off the read thread.
                     if (_connected)
                         ThreadPool.QueueUserWorkItem(_ =>
                         {
@@ -285,7 +285,6 @@ public sealed class DeviceLink : IDisposable
     public void SendPing() => SendRaw(MessageType.Ping, new { });
     public void SendMenu(MenuMessage m) => SendRaw(MessageType.Menu, m);
     public void SendSettings(SettingsMessage m) => SendRaw(MessageType.Settings, m);
-    public void SendFriends(FriendsMessage m) => SendRaw(MessageType.Friends, m);
     public void SendFwBegin(FwBeginMessage m) => SendRaw(MessageType.FwBegin, m);
     public void SendFwEnd() => SendRaw(MessageType.FwEnd, new { });
 

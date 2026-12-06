@@ -12,11 +12,10 @@
 //     MIC      knob: mic level          press: mute / unmute mic    "MIC OFF" shows in every menu
 //     MEDIA    knob: next / prev track  press: play / pause         pill: what's playing
 //     LAUNCH   knob: pick a shortcut    press: open it on the PC    (shortcuts set in the app's Settings)
-//     FRIENDS  knob: scroll who's online / server status            press: page your group "wanna play?"
+//     PAGE     knob: Winter wags                                    press: page your group "wanna play?"
 //     WINTER   knob: next / prev pose   press: Winter wags (and the press goes to the PC; "dog" on the wire)
 //   Long press (any menu): open the companion's Settings.   Tap: the dog wags.
 //   Each menu can be switched off in the app's Settings (Dog & Dial > Screens).
-//   With the PC app closed, Volume and Media drive any paired Bluetooth device instead ("M5 Dial").
 //
 //   The dog sits, walks, runs and sleeps with the PC's CPU load, idle time and the time of night.
 //   A page from a friend takes over the whole screen, whatever menu is up; press to answer
@@ -27,7 +26,7 @@
 //             Module", Flash Size "8MB", Partition Scheme "8M with spiffs" (two app slots, for
 //             updates), PSRAM disabled. FQBN:
 //             esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,CDCOnBoot=cdc,USBMode=hwcdc
-// Libraries:  "M5Dial" by M5Stack (pulls in M5Unified + M5GFX); the core's WiFi/BLE/Update
+// Libraries:  "M5Dial" by M5Stack (pulls in M5Unified + M5GFX); the core's WiFi/Update
 // USB:        Tools > USB CDC On Boot > Enabled  (so Serial is the USB port the app opens)
 
 #include "board.h"
@@ -36,10 +35,9 @@
 #include <sys/time.h>
 #include "art_sprites.h"
 #include "net.h"
-#include "blehid.h"
 #include "ui_fonts.h"
 
-#define FW_VERSION "1.4.5"
+#define FW_VERSION "1.4.6"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -55,7 +53,7 @@ constexpr int BOX_Y = DOG_Y, BOX_H = GROUND_Y + 4 * SCALE - DOG_Y;
 // The info card under the dog: a capsule that sits in the ring's gap at the bottom.
 constexpr int PILL_W = 120, PILL_H = 40, PILL_X = CX - PILL_W / 2, PILL_Y = 186;
 
-// Off-screen buffer for the pill. (A whole-screen buffer would take 115 KB, which Wi-Fi + Bluetooth +
+// Off-screen buffer for the pill. (A whole-screen buffer would take 115 KB, which Wi-Fi +
 // HTTPS need; the dog box is composed in small strips and everything else is drawn straight to the
 // panel.)
 M5Canvas pillSpr;
@@ -67,7 +65,7 @@ enum MsgType : uint8_t {
   MSG_HELLO = 0x01, MSG_INPUT = 0x02, MSG_ACK = 0x03, MSG_LOG = 0x04, MSG_STATUS = 0x05,
   MSG_PROBE = 0x80, MSG_HELLOACK = 0x81, MSG_STATS = 0x82,
   MSG_MEDIA = 0x83, MSG_DISPLAY = 0x85, MSG_PING = 0x86, MSG_MENU = 0x87,
-  MSG_SETTINGS = 0x88, MSG_FRIENDS = 0x89, MSG_FW_BEGIN = 0x8A, MSG_FW_CHUNK = 0x8B, MSG_FW_END = 0x8C
+  MSG_SETTINGS = 0x88, MSG_FW_BEGIN = 0x8A, MSG_FW_CHUNK = 0x8B, MSG_FW_END = 0x8C
 };
 
 // ---- live state ----------------------------------------------------------------------------
@@ -95,11 +93,12 @@ int      stIdleSec   = -1;      // seconds since the last keyboard / mouse input
 
 // ---- menus ---------------------------------------------------------------------------------
 // Swipe left/right to switch. Each menu gives the knob and the press its own job: the input sent
-// to the PC carries the menu name and the app maps it per menu; Clock, Launch, Friends and Dog also
+// to the PC carries the menu name and the app maps it per menu; Clock, Launch, Page and Winter also
 // act here. The ring and the pill show the current menu's value.
+// MENU_FRIENDS is the Page screen and MENU_DOG is Winter's; their wire names stay "friends" / "dog".
 enum MenuId : uint8_t { MENU_CLOCK, MENU_VOLUME, MENU_MIC, MENU_MEDIA, MENU_LAUNCH, MENU_FRIENDS, MENU_DOG, MENU_COUNT };
 const char* const MENU_NAMES[MENU_COUNT]  = {"clock", "volume", "mic", "media", "launch", "friends", "dog"};  // on the wire
-const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Friends", "Winter"};
+const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Page", "Winter"};
 // Which menus are on (bit n = MenuId n), from the app's Settings; kept in flash under "menus".
 constexpr uint8_t ALL_MENUS = (1 << MENU_COUNT) - 1;
 uint8_t  menuMask = ALL_MENUS;
@@ -119,13 +118,7 @@ uint32_t launchFlashUntil = 0;  // "opening" in the pill after a Launch press
 char     mediaTitle[40] = "";
 bool     mediaPlaying   = false;
 
-// Friends menu: who's online and game servers (MSG_FRIENDS), friends first.
-constexpr int MAX_FRIENDS = 8;
-char     friendNames[MAX_FRIENDS][17];
-char     friendInfo[MAX_FRIENDS][14];
-int      friendCount = 0, friendsOnline = 0, friendSel = 0;
-
-// One short message over the pill: someone coming online, an NFC tag, "Paged!"...
+// One short message over the card: "Paged!", "Sent"...
 struct Popup {
   char      big[24] = "", small[24] = "";
   uint16_t  col = 0;
@@ -160,7 +153,7 @@ PageAlert pageAlert;
 struct DialPrefs {
   bool     reserved0 = true;
   uint16_t reserved1 = 60, reserved2 = 90;
-  bool     bleOn = true;
+  bool     reserved4 = true;
   int16_t  utcOffsetMin = 0;    // the PC's, for the clock before the weather service reports one
   uint8_t  reserved3 = 70;
   int8_t   quietFrom = 23, quietTo = 7;  // no beeps between these hours (-1 = off)
@@ -350,11 +343,6 @@ static void sendTouchTap(int x, int y) {
   snprintf(p, sizeof(p), "{\"src\":\"touch\",\"action\":\"tap\",\"x\":%d,\"y\":%d,\"menu\":\"%s\"}", x, y, MENU_NAMES[menu]);
   sendStr(MSG_INPUT, p);
 }
-static void sendNfc(const char* uid) {
-  char p[96];
-  snprintf(p, sizeof(p), "{\"src\":\"nfc\",\"uid\":\"%s\",\"menu\":\"%s\"}", uid, MENU_NAMES[menu]);
-  sendStr(MSG_INPUT, p);
-}
 
 // ---- tiny JSON number scanner (payloads are small, fixed-key JSON from the app) -------------
 static bool jGetNum(const char* key, float& out) {
@@ -513,7 +501,7 @@ static bool localTime(struct tm& out) {
   return true;
 }
 
-// Quiet hours (from the app; default 11 pm to 7 am): no beeps for pages or friends coming online.
+// Quiet hours (from the app; default 11 pm to 7 am): no beeps for pages.
 // The knob's own clicks still sound, since someone is using it.
 static bool quietNow() {
   struct tm t;
@@ -588,7 +576,6 @@ static void applySettings() {
   DialPrefs p;
   memcpy(&p, &prefsData, sizeof(p));  // byte copies, so the memcmp below never sees stray padding
   if (jGetNum("utcOffset", v)) p.utcOffsetMin = (int16_t)v;
-  jGetBool("bleOn", p.bleOn);
   if (jGetNum("quietFrom", v)) p.quietFrom = (int8_t)constrain((int)v, -1, 23);
   if (jGetNum("quietTo", v)) p.quietTo = (int8_t)constrain((int)v, -1, 23);
   if (memcmp(&p, &prefsData, sizeof(p)) != 0) { memcpy(&prefsData, &p, sizeof(p)); savePrefs(); }
@@ -635,23 +622,6 @@ static void applySettings() {
     sendLog("info", "settings: saved");
   }
 
-  if (prefsData.bleOn && !bleStarted()) bleBegin(hw::btName());
-  dirty = true;
-}
-
-// MSG_FRIENDS: {"names":[...],"info":[...],"online":2,"joined":"Alex"}
-static void applyFriends() {
-  friendCount = jGetStrArray("names", &friendNames[0][0], MAX_FRIENDS, sizeof(friendNames[0]));
-  int infos = jGetStrArray("info", &friendInfo[0][0], MAX_FRIENDS, sizeof(friendInfo[0]));
-  for (int i = infos; i < friendCount; i++) friendInfo[i][0] = 0;
-  float v;
-  friendsOnline = jGetNum("online", v) ? (int)v : 0;
-  if (friendSel >= friendCount) friendSel = 0;
-  char joined[24];
-  if (jGetStr("joined", joined, sizeof(joined)) && joined[0]) {
-    showPopup(joined, "is online", rgb(120, 230, 120), 6000);
-    notifyTone(2600, 60);
-  }
   dirty = true;
 }
 
@@ -752,7 +722,6 @@ static void handleMessage(uint8_t type, const uint8_t* payload, uint16_t len) {
       lastPcMs = millis(); dirty = true;
       break;
     case MSG_SETTINGS: applySettings(); lastPcMs = millis(); break;
-    case MSG_FRIENDS:  applyFriends();  lastPcMs = millis(); break;
     case MSG_FW_BEGIN: handleFwBegin(); lastPcMs = millis(); break;
     case MSG_FW_END:   handleFwEnd();   break;
   }
@@ -804,11 +773,10 @@ static void sendStatus(bool force) {
   static char last[160] = "";
   const char* wifi = netSt.wifi == WIFI_ST_CONNECTED ? "connected" : netSt.wifi == WIFI_ST_CONNECTING ? "connecting"
                    : netSt.wifi == WIFI_ST_FAILED ? "failed" : "off";
-  const char* ble = !bleStarted() ? "off" : bleConnected() ? "connected" : "ready";
   bool pagerSet = netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0];
   const char* pager = !pagerSet ? "off" : netSt.pagerUp ? "connected" : "connecting";
   char p[160];
-  int n = snprintf(p, sizeof(p), "{\"wifi\":\"%s\",\"ip\":\"%s\",\"ble\":\"%s\",\"pager\":\"%s\"", wifi, netSt.ip, ble, pager);
+  int n = snprintf(p, sizeof(p), "{\"wifi\":\"%s\",\"ip\":\"%s\",\"pager\":\"%s\"", wifi, netSt.ip, pager);
   if (netSt.otaVersion[0]) n += snprintf(p + n, sizeof(p) - n, ",\"ota\":\"%s\"", netSt.otaVersion);
   snprintf(p + n, sizeof(p) - n, "}");
   if (!force && strcmp(p, last) == 0) return;
@@ -1398,7 +1366,6 @@ static OverlayState currentOverlay() {
   s.fillCol = CARD;
   s.pillKind = PK_VALUE;
   const char* waiting = s.alive ? "connected" : "no PC app";
-  const bool bt = !s.alive && bleConnected() && prefsData.bleOn;  // knob drives Bluetooth instead
   char buf[24];
 
   // Ring: the menu's gauge.
@@ -1422,11 +1389,7 @@ static OverlayState currentOverlay() {
       s.ringVal = shortcutCount > 0 ? (shortcutSel + 1) * 100 / shortcutCount : -1;
       s.ringCol = RING_LAUNCH;
       break;
-    case MENU_FRIENDS:
-      s.ringVal = friendCount > 0 ? (friendSel + 1) * 100 / friendCount : -1;
-      s.ringCol = friendsOnline > 0 ? RING_GOOD : RING_MUTED;
-      break;
-    default:  // Media and Winter have no gauge
+    default:  // Media, Page and Winter have no gauge
       break;
   }
 
@@ -1477,7 +1440,7 @@ static OverlayState currentOverlay() {
         snprintf(buf, sizeof(buf), "CPU %d%%", (int)constrain(stCpuLoad, 0.0f, 100.0f));
         snprintf(small, sizeof(small), "RAM %d%%", (int)stRamLoad);
         pillValue(s, buf, small);
-      } else pillClock(s, bt ? "BT volume" : nullptr);
+      } else pillClock(s);
       break;
     case MENU_MIC:
       if (!s.alive) pillClock(s);
@@ -1489,7 +1452,7 @@ static OverlayState currentOverlay() {
       }
       break;
     case MENU_MEDIA:
-      if (!s.alive) pillClock(s, bt ? "BT media" : nullptr);
+      if (!s.alive) pillClock(s);
       else if (!mediaTitle[0]) pillStatus(s, "nothing playing");
       else pillValue(s, mediaTitle, mediaPlaying ? "playing" : "paused", mediaPlaying ? TFT_WHITE : PILL_DIM);
       break;
@@ -1503,8 +1466,8 @@ static OverlayState currentOverlay() {
       }
       break;
     case MENU_FRIENDS:
-      if (friendCount > 0) pillValue(s, friendNames[friendSel], friendInfo[friendSel]);
-      else if (netCfg.pagerOn && netCfg.pagerUrl[0]) pillValue(s, "Friends", "press: page");
+      if (netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0])
+        pillValue(s, "Page", "press: wanna play?");
       else pillStatus(s, "set up in app");
       break;
     case MENU_DOG:
@@ -1669,29 +1632,6 @@ static void animateOverlay(uint32_t now) {
   twinkle(now);
 }
 
-// ---- NFC -----------------------------------------------------------------------------------
-// The Dial's built-in 13.56 MHz reader: a tapped tag's UID goes to the app, which opens whatever
-// that tag is set to (new tags appear in its Settings). Polled a few times a second.
-static void pollNfc() {
-  static uint32_t nextPoll = 0, lastSeenMs = 0;
-  static char lastUid[24] = "";
-  uint32_t now = millis();
-  if (!hw::hasNfc() || (int32_t)(now - nextPoll) < 0) return;
-  nextPoll = now + 300;
-  auto& rfid = M5Dial.Rfid;
-  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
-  char uid[24] = "";
-  for (byte i = 0; i < rfid.uid.size && i < 10; i++) snprintf(uid + i * 2, 3, "%02X", rfid.uid.uidByte[i]);
-  rfid.PICC_HaltA();
-  if (strcmp(uid, lastUid) == 0 && now - lastSeenMs < 3000) { lastSeenMs = now; return; }  // same tap
-  strlcpy(lastUid, uid, sizeof(lastUid));
-  lastSeenMs = now;
-  hw::tone(3800, 40);
-  if (pcAlive()) { sendNfc(uid); showPopup("TAG", uid, PILL_EDGE, 2000); }
-  else showPopup("TAG", "needs the PC app", PILL_DIM, 2000);
-  lastInputMs = now;
-}
-
 void setup() {
   // HWCDC (USB Serial/JTAG) is NOT started automatically on this core: without begin() its
   // queues don't exist, available() returns -1 and every write is silently dropped.
@@ -1704,7 +1644,7 @@ void setup() {
   // sendFrame() additionally only writes when the frame fits, so it never waits at all.
   Serial.setTxTimeoutMs(50);
 
-  hw::begin();  // which board this is, then its screen, knob, button, touch (+ speaker, NFC on the Dial)
+  hw::begin();  // which board this is, then its screen, knob, button, touch (+ the speaker on the Dial)
   LCD.setBrightness(160);
 
   // The card and dots buffers first, while the heap is still in one piece.
@@ -1719,7 +1659,6 @@ void setup() {
 
   snprintf(deviceId, sizeof(deviceId), "%s-%012llx", hw::boardId(), ESP.getEfuseMac());
   loadPrefs();
-  if (prefsData.bleOn) bleBegin(hw::btName());
   netBegin(FW_VERSION, deviceId);
   netSetConfig(netCfg);
 
@@ -1750,7 +1689,6 @@ void loop() {
   if (steps != 0) {
     lastEnc += steps * 4;
     clearMissed();
-    const bool viaBt = !pcAlive() && prefsData.bleOn && bleConnected();
     // Local feedback first; the PC report never holds up the change on screen.
     switch (menu) {
       case MENU_DOG:
@@ -1761,17 +1699,6 @@ void loop() {
           shortcutSel = (int)(((shortcutSel + steps) % shortcutCount + shortcutCount) % shortcutCount);
         launchFlashUntil = 0;
         break;
-      case MENU_FRIENDS:
-        if (friendCount > 0)
-          friendSel = (int)(((friendSel + steps) % friendCount + friendCount) % friendCount);
-        break;
-      case MENU_VOLUME:
-      case MENU_MEDIA:
-        if (viaBt)
-          for (long i = 0; i < labs(steps) && i < 10; i++)
-            bleTap(menu == MENU_VOLUME ? (steps > 0 ? KEY_VOL_UP : KEY_VOL_DOWN) : (steps > 0 ? KEY_NEXT : KEY_PREV));
-        react(ANIM_WAG, 1200);
-        break;
       default:
         react(ANIM_WAG, 1200);
         break;
@@ -1779,9 +1706,9 @@ void loop() {
     sendRotary((int)steps, enc / 4);
     hw::tone(6000, 6);
     // No click or buzzer on the CrowPanel: each detent steps a light along its LEDs instead, in
-    // the colour of the menu's ring (Winter's and Media's, which have none, in the accent).
+    // the colour of the menu's ring (Winter's, Media's and Page's, which have none, in the accent).
     {
-      const uint16_t c = (menu == MENU_DOG || menu == MENU_MEDIA) ? PILL_EDGE : ringAnim.targetCol;
+      const uint16_t c = (menu == MENU_DOG || menu == MENU_MEDIA || menu == MENU_FRIENDS) ? PILL_EDGE : ringAnim.targetCol;
       const uint32_t rgb = ((uint32_t)((c >> 11) << 3) << 16) | ((uint32_t)(((c >> 5) & 63) << 2) << 8) | ((c & 31) << 3);
       for (long i = 0; i < labs(steps) && i < 5; i++) hw::ledsTick(steps > 0 ? 1 : -1, rgb, 255);
     }
@@ -1810,10 +1737,7 @@ void loop() {
       sendButton(isLong ? "long" : "short");
       react(ANIM_WAG, 1600);
       if (!isLong) {
-        const bool viaBt = !pcAlive() && prefsData.bleOn && bleConnected();
         if (menu == MENU_LAUNCH && shortcutCount > 0) { launchFlashUntil = millis() + 1000; menuShowUntil = 0; dirty = true; }
-        if (menu == MENU_VOLUME && viaBt) bleTap(KEY_MUTE);
-        if (menu == MENU_MEDIA && viaBt) bleTap(KEY_PLAY_PAUSE);
         if (menu == MENU_FRIENDS) {
           if (netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0]) {
             netSendPage("play");
@@ -1855,8 +1779,6 @@ void loop() {
     }
   }
 
-  pollNfc();
-
   // Pages from friends (over Wi-Fi): full screen, whatever menu is up.
   Page page;
   if (netPopPage(page)) {
@@ -1884,7 +1806,7 @@ void loop() {
 
   // Twice a second: refresh the network snapshot, report status changes, let a Wi-Fi update install
   // only when nobody is using the Dial and the PC app isn't there to update it over USB, and
-  // re-check the overlay (the clock, weather and Bluetooth state change on their own).
+  // re-check the overlay (the clock and weather change on their own).
   static uint32_t nextSlow = 0;
   if ((int32_t)(millis() - nextSlow) >= 0) {
     nextSlow = millis() + 500;

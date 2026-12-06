@@ -2,12 +2,12 @@
 
 Winter, a pixel-art dog, lives on an [M5Stack Dial](https://docs.m5stack.com/en/core/M5Dial) (or an
 Elecrow CrowPanel 1.28" rotary display) and doubles as a desk controller for Windows: volume and
-mic knob, media keys, app launcher, a clock with weather and a friend pager. Winter sits, walks,
+mic knob, media keys, app launcher, a clock with weather and a "wanna play?" pager. Winter sits, walks,
 runs and naps along with what your PC is doing.
 
 The same firmware runs on both boards and works out at startup which one it's on
-([`board.h`](M5DialStarter/board.h)), so every feature lands on both. The CrowPanel has no speaker or
-NFC reader: there the dog is silent and NFC tags are skipped.
+([`board.h`](M5DialStarter/board.h)), so every feature lands on both. The CrowPanel has no speaker,
+so it uses its LEDs for feedback instead.
 
 | Folder | What it is |
 |---|---|
@@ -22,10 +22,18 @@ NFC reader: there the dog is silent and NFC tags are skipped.
 1. Open the web installer (this repository's GitHub Pages site) in Chrome or Edge, plug in the
    Dial and press **Install**.
 2. Download `ESP32Companion.exe` from the latest release and run it. It lives in the system tray.
-3. Right-click the tray icon → **Settings** to add your Wi-Fi, city (for weather), the pager server
-   and group code, Steam friends, and your Launch-menu shortcuts.
+3. Right-click the tray icon → **Settings** to add your Wi-Fi, city (for weather) and your
+   Launch-menu shortcuts (Overwatch, Discord and Chrome to start with).
 
 After that both the app and the Dial keep themselves up to date from the releases here.
+
+### Giving a Dial away ready to page
+
+The pager's server, group code and name are saved on the Dial itself, and an app with those
+fields empty leaves them alone. So set a Dial up on your own PC before you give it away: plug it
+in, open Settings → Pager, fill in the server and group code (they're probably there already),
+set **This dial's name** to your friend's name, and Save. Their own copy of the app (with nothing
+in those fields) keeps what you set, and the codes never have to go into this public repository.
 
 ## The Dial
 
@@ -38,14 +46,12 @@ Swipe left or right to switch menus; turn the knob and press it to use one.
 | Mic | mic level | mute the mic ("MIC OFF" shows in every menu) |
 | Media | next / previous track | play / pause |
 | Launch | pick a shortcut | open it |
-| Friends | who's online, game servers | page your group "wanna play?" |
+| Page | — | page your group "wanna play?" |
 | Winter | change pose | Winter wags |
 
 Hold the button to open the app's Settings; tap the screen and the dog wags. Switch screens you
 don't use off in Settings → Winter & Dial. A page from a friend takes over the whole screen whatever
-menu is up: press to answer "I'm in", swipe to dismiss. With the app closed,
-Volume and Media control any device the Dial is paired with over Bluetooth ("M5 Dial"). Tap an NFC
-tag on the Dial to open whatever you've assigned to it in Settings.
+menu is up: press to answer "I'm in", swipe to dismiss.
 
 The CrowPanel's five RGB LEDs (along its bottom edge) are its notification lights, since it has no
 speaker; they stay off unless something needs you. Green chasing while a friend's "wanna play?"

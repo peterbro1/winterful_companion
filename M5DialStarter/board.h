@@ -1,8 +1,8 @@
 // The hardware the firmware runs on. One build runs on both boards and works out which one it's on
 // at startup, so every feature lands on both:
 //
-//   M5Stack Dial                     8 MB flash, no PSRAM   speaker, NFC reader
-//   Elecrow CrowPanel 1.28" rotary  16 MB flash, 8 MB PSRAM  no speaker, no NFC, 5 RGB LEDs
+//   M5Stack Dial                     8 MB flash, no PSRAM   speaker
+//   Elecrow CrowPanel 1.28" rotary  16 MB flash, 8 MB PSRAM  no speaker, 5 RGB LEDs
 //
 // Both are an ESP32-S3 with the same 240x240 round GC9A01 screen, a capacitive touch panel and a
 // knob you can press; only the pins differ. The Dial runs on M5Unified (as before). The CrowPanel
@@ -31,8 +31,6 @@ inline Board board = M5DIAL;
 
 inline const char* boardId()  { return board == CROWPANEL ? "crowpanel" : "m5dial"; }
 inline const char* boardDev() { return board == CROWPANEL ? "CrowPanel-DogCompanion" : "M5Dial-DogCompanion"; }
-inline const char* btName()   { return board == CROWPANEL ? "Dog Dial" : "M5 Dial"; }
-inline bool hasNfc()          { return board == M5DIAL; }
 
 // The CrowPanel's chip has PSRAM in the package and 16 MB of flash; the Dial's (in its StampS3) has
 // neither. Either one is enough to tell them apart.
@@ -296,7 +294,7 @@ inline void begin() {
     }
     auto cfg = M5.config();
     cfg.fallback_board = m5gfx::board_t::board_M5Dial;
-    M5Dial.begin(cfg, true, true);  // encoder on, NFC reader on
+    M5Dial.begin(cfg, true, false);  // encoder on, NFC reader off (unused)
     lcd = &M5Dial.Display;
     return;
   }

@@ -181,7 +181,7 @@ static void pagerRound(const NetConfig& c) {
     String post = "{\"group\":\"";
     jsonEscapeInto(post, c.group);
     post += "\",\"from\":\"";
-    jsonEscapeInto(post, c.name);
+    jsonEscapeInto(post, c.name[0] ? c.name : "A friend");  // a Dial nobody has named yet
     post += "\",\"dev\":\"";
     post += deviceId;
     post += "\",\"kind\":\"";

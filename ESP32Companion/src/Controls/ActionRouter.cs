@@ -5,8 +5,7 @@ namespace ESP32Companion.Controls;
 /// <summary>
 /// Turns device input into PC actions. It normalizes a raw <see cref="InputMessage"/> into a
 /// canonical <see cref="InputEvent"/>, looks up the user's binding, and runs the mapped action
-/// (volume, microphone, media, launch, macro, key sequence, or show-config). NFC tags tapped on
-/// the Dial are looked up in <see cref="AppConfig.NfcTags"/> instead of the bindings.
+/// (volume, microphone, media, launch, macro, key sequence, or show-config).
 /// </summary>
 public sealed class ActionRouter
 {
@@ -20,9 +19,6 @@ public sealed class ActionRouter
     /// <summary>Raised after an action changes the volume or mute, so the device can show it at once.</summary>
     public event Action? VolumeChanged;
 
-    /// <summary>Raised with the UID of an NFC tag that wasn't known yet (it has just been added to the config).</summary>
-    public event Action<string>? NewNfcTag;
-
     public event Action<string>? Log;
 
     public ActionRouter(AppConfig config, VolumeController volume, MacroEngine macros)
@@ -34,12 +30,6 @@ public sealed class ActionRouter
 
     public void Handle(InputMessage input)
     {
-        if (string.Equals(input.Src, "nfc", StringComparison.OrdinalIgnoreCase))
-        {
-            HandleNfc(input.Uid);
-            return;
-        }
-
         var (binding, repeat) = Resolve(input);
         if (binding is null) return;
 
@@ -62,34 +52,6 @@ public sealed class ActionRouter
                 b.Event == ev.Value && string.Equals(b.Menu, menu, StringComparison.OrdinalIgnoreCase)))
             ?? _config.Bindings.FirstOrDefault(b => b.Event == ev.Value && string.IsNullOrWhiteSpace(b.Menu));
         return (binding, repeat);
-    }
-
-    /// <summary>
-    /// Open what the tapped tag is set to. An unknown tag is added to the config as "New tag" (and
-    /// saved), so the user only has to fill in its Target.
-    /// </summary>
-    private void HandleNfc(string? uid)
-    {
-        uid = uid?.Trim().ToUpperInvariant();
-        if (string.IsNullOrEmpty(uid)) return;
-
-        var tag = _config.NfcTags.FirstOrDefault(t => string.Equals(t.Uid.Trim(), uid, StringComparison.OrdinalIgnoreCase));
-        if (tag is null)
-        {
-            _config.NfcTags.Add(new NfcTag { Uid = uid, Name = "New tag" });
-            try { _config.Save(); } catch (Exception ex) { Log?.Invoke($"NFC: could not save the new tag: {ex.Message}"); }
-            Log?.Invoke($"NFC: new tag {uid} added to Settings > NfcTags");
-            NewNfcTag?.Invoke(uid);
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(tag.Target))
-        {
-            Log?.Invoke($"NFC: tag {tag} has nothing to open yet (Settings > NfcTags)");
-            return;
-        }
-        Log?.Invoke(AppLauncher.Launch(tag.Target, tag.Arguments)
-            ? $"NFC: opened '{tag.Name}' ({tag.Target})"
-            : $"NFC: could not open '{tag.Name}' ({tag.Target})");
     }
 
     /// <summary>Map a raw input message to a canonical event and a repeat count (for rotary steps).</summary>

@@ -26,18 +26,8 @@ public sealed class AppConfig
     public QuietHoursConfig QuietHours { get; set; } = new();
     /// <summary>Which screens (menus) the Dial shows when you swipe; switched-off ones are skipped.</summary>
     public ScreensConfig Screens { get; set; } = new();
-    /// <summary>The Dial as a Bluetooth media remote whenever this app isn't connected.</summary>
-    public BluetoothConfig Bluetooth { get; set; } = new();
     /// <summary>The CrowPanel's five RGB LEDs, used as notification lights (the M5 Dial has none).</summary>
     public DialLedsConfig Leds { get; set; } = new();
-    /// <summary>Steam friends online and game-server status for the Dial's Friends menu.</summary>
-    public FriendsConfig Friends { get; set; } = new();
-
-    /// <summary>
-    /// NFC tags tapped on the Dial and what each opens. Tapping an unknown tag adds it here as
-    /// "New tag"; fill in its Target (program, path, folder or URL).
-    /// </summary>
-    public List<NfcTag> NfcTags { get; set; } = new();
 
     /// <summary>Start the app automatically when the user logs in (HKCU Run key).</summary>
     public bool StartWithWindows { get; set; }
@@ -50,7 +40,8 @@ public sealed class AppConfig
 
     /// <summary>
     /// Programs/folders/URLs for the Dial's Launch menu (turn to pick, press to open). The first
-    /// eight are sent to the Dial by name; edit them here.
+    /// eight are sent to the Dial by name; edit them here. Targets and arguments may use
+    /// environment variables such as %LocalAppData%.
     /// </summary>
     public List<Shortcut> Shortcuts { get; set; } = DefaultShortcuts();
 
@@ -70,7 +61,7 @@ public sealed class AppConfig
     /// <summary>The file this config was loaded from; <see cref="Save"/> writes back there.</summary>
     [JsonIgnore, Browsable(false)]
     public string? FilePath { get; private set; }
-    public const int CurrentConfigVersion = 6;
+    public const int CurrentConfigVersion = 8;
 
     // --- persistence ----------------------------------------------------
 
@@ -170,6 +161,24 @@ public sealed class AppConfig
         }
         LegacyPet = null;
 
+        if (ConfigVersion < 7 && IsOldDefaultShortcuts(Shortcuts))
+        {
+            // v7: new default shortcuts (Overwatch, Discord, Chrome). A list nobody changed gets
+            // them; an edited one is kept. (Steam friends, Bluetooth and NFC tags were removed in
+            // v7 too: their old sections are simply not read, and drop out when this file is saved.)
+            Shortcuts = DefaultShortcuts();
+        }
+
+        if (ConfigVersion < 8 && string.IsNullOrWhiteSpace(Pager.ServerUrl))
+        {
+            // v8: the pager's group, server and name are kept on the Dial, and the app only sends
+            // the ones set in it. Older builds made up a group code and used the Windows user name
+            // on first run; with no server set they were never used, so clear them rather than let
+            // them overwrite a Dial that was set up elsewhere.
+            Pager.Group = "";
+            if (Pager.Name == Environment.UserName) Pager.Name = "";
+        }
+
         ConfigVersion = CurrentConfigVersion;
         return true;
     }
@@ -263,7 +272,7 @@ public sealed class AppConfig
         new(InputEvent.RotaryCounterClockwise, new(ActionType.MediaPrevious),             "media"),
         new(InputEvent.ButtonShort,            new(ActionType.MediaPlayPause),            "media"),
 
-        new(InputEvent.RotaryClockwise,        new(ActionType.None),                      "friends"), // scrolls the list on the Dial
+        new(InputEvent.RotaryClockwise,        new(ActionType.None),                      "friends"), // the Page screen ("friends" on the wire)
         new(InputEvent.RotaryCounterClockwise, new(ActionType.None),                      "friends"),
         new(InputEvent.ButtonShort,            new(ActionType.None),                      "friends"), // sends a page from the Dial
 
@@ -272,13 +281,26 @@ public sealed class AppConfig
         new(InputEvent.ButtonShort,            new(ActionType.None),                      "dog"),
     };
 
+    /// <summary>
+    /// Overwatch 2 through Battle.net (its --exec="launch Pro" switch starts the game; AppLauncher
+    /// finds Battle.net if it isn't in the default folder), Discord through its updater (the way
+    /// its own Start-menu shortcut opens it), and Chrome.
+    /// </summary>
     public static List<Shortcut> DefaultShortcuts() => new()
     {
+        new("Overwatch", @"%ProgramFiles(x86)%\Battle.net\Battle.net.exe", "--exec=\"launch Pro\""),
+        new("Discord", @"%LocalAppData%\Discord\Update.exe", "--processStart Discord.exe"),
         new("Chrome", "chrome"),
-        new("Explorer", "explorer"),
-        new("Calculator", "calc"),
-        new("Task Mgr", "taskmgr"),
     };
+
+    /// <summary>The shortcut list before v7, exactly as it shipped.</summary>
+    private static bool IsOldDefaultShortcuts(List<Shortcut> list)
+    {
+        (string Name, string Target)[] old = { ("Chrome", "chrome"), ("Explorer", "explorer"), ("Calculator", "calc"), ("Task Mgr", "taskmgr") };
+        return list.Count == old.Length &&
+               list.Zip(old).All(p => p.First.Name == p.Second.Name && p.First.Target == p.Second.Target &&
+                                      string.IsNullOrEmpty(p.First.Arguments));
+    }
 }
 
 [TypeConverter(typeof(SectionConverter))]
@@ -427,11 +449,12 @@ public sealed class WifiConfig
 public sealed class PagerConfig
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>Shared by your group of friends: give everyone the same code. It is the group's secret.</summary>
-    public string Group { get; set; } = NewGroup();
-    /// <summary>Shown on your friends' Dials when you page them.</summary>
-    public string Name { get; set; } = Environment.UserName;
-    /// <summary>Your pager relay server, e.g. "https://pager.example.com". Empty = pager off.</summary>
+    /// <summary>Shared by your group of friends: give everyone the same code. It is the group's secret.
+    /// Empty = keep the code saved on the Dial.</summary>
+    public string Group { get; set; } = "";
+    /// <summary>Shown on your friends' Dials when you page them. Empty = keep the Dial's.</summary>
+    public string Name { get; set; } = "";
+    /// <summary>Your pager relay server, e.g. "https://pager.example.com". Empty = keep the Dial's.</summary>
     public string ServerUrl { get; set; } = "";
     /// <summary>
     /// A different name for a particular dial, keyed by its device id (e.g. a second dial on the
@@ -485,7 +508,8 @@ public sealed class ScreensConfig
     public bool Friends { get; set; } = true;
     public bool Dog { get; set; } = true;
 
-    /// <summary>Bit n = the firmware's menu n (clock, volume, mic, media, launch, friends, dog); never 0.</summary>
+    /// <summary>Bit n = the firmware's menu n (clock, volume, mic, media, launch, page, dog); never 0.
+    /// <see cref="Friends"/> is the Page screen (it kept its old name so saved settings still load).</summary>
     public int Mask()
     {
         bool[] on = { Clock, Volume, Mic, Media, Launch, Friends, Dog };
@@ -496,58 +520,12 @@ public sealed class ScreensConfig
 }
 
 [TypeConverter(typeof(SectionConverter))]
-public sealed class BluetoothConfig
-{
-    /// <summary>Let the Dial pair as a Bluetooth media remote (volume, play/pause, tracks) when this app isn't running.</summary>
-    public bool Enabled { get; set; } = true;
-}
-
-[TypeConverter(typeof(SectionConverter))]
 public sealed class DialLedsConfig
 {
     /// <summary>Light the CrowPanel's LEDs for pages, missed pages and updates (off otherwise).</summary>
     public bool Enabled { get; set; } = true;
     /// <summary>1-100 %. Quiet hours dim them further.</summary>
     public int Brightness { get; set; } = 40;
-}
-
-[TypeConverter(typeof(SectionConverter))]
-public sealed class FriendsConfig
-{
-    /// <summary>A free Steam Web API key (steamcommunity.com/dev/apikey). Empty = no Steam friends.</summary>
-    [PasswordPropertyText(true)]
-    public string SteamApiKey { get; set; } = "";
-    /// <summary>Your 64-bit Steam ID (17 digits). Your friends list must be public.</summary>
-    public string SteamId { get; set; } = "";
-    public int RefreshSeconds { get; set; } = 60;
-    /// <summary>Game servers to watch (Minecraft or Source-engine).</summary>
-    public List<GameServer> Servers { get; set; } = new();
-}
-
-[TypeConverter(typeof(SectionConverter))]
-public sealed class GameServer
-{
-    public string Name { get; set; } = "";
-    /// <summary>"minecraft" or "source".</summary>
-    public string Kind { get; set; } = "minecraft";
-    public string Host { get; set; } = "";
-    public int Port { get; set; } = 25565;
-
-    public override string ToString() => string.IsNullOrEmpty(Name) ? $"{Host}:{Port}" : Name;
-}
-
-/// <summary>An NFC tag and what tapping it on the Dial opens.</summary>
-[TypeConverter(typeof(SectionConverter))]
-public sealed class NfcTag
-{
-    /// <summary>The tag's UID as hex, filled in when it's first tapped.</summary>
-    public string Uid { get; set; } = "";
-    public string Name { get; set; } = "";
-    /// <summary>Program name, full path, folder or URL; opened through the shell.</summary>
-    public string Target { get; set; } = "";
-    public string? Arguments { get; set; }
-
-    public override string ToString() => string.IsNullOrEmpty(Name) ? Uid : $"{Name} ({Uid})";
 }
 
 /// <summary>

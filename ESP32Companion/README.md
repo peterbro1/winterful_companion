@@ -28,12 +28,9 @@ CPU/GPU/RAM/temperature and now-playing media back to the device for its display
   opens your own shortcuts (programs, folders, URLs), edited in Settings.
 - **Microphone**: the Dial's Mic menu mutes/unmutes the default microphone (and the default
   communications one) and sets its level; the Dial shows when you're muted.
-- **Clock, weather, pager and a Bluetooth media remote** run on the Dial itself
+- **Clock, weather and the pager** run on the Dial itself
   (with its own Wi-Fi), so they keep working with the PC off. The app hands the Dial its
   settings (Wi-Fi, city, pager server and group, quiet hours) over USB.
-- **Friends**: Steam friends online (and what they're playing) and Minecraft / Source game-server
-  status on the Dial's Friends menu; the Dial pops up a friend who just came online.
-- **NFC tags**: tap a tag on the Dial to open a program, folder or URL.
 - **Updates**: the app updates the Dial's firmware over USB (no Arduino IDE) and updates itself
   and the Dial from the latest GitHub release; the Dial also updates itself over Wi-Fi.
 - **Config UI**: a settings window (PropertyGrid) to map inputs→actions, edit shortcuts, and tune
@@ -86,11 +83,13 @@ Swipe left/right on the Dial to switch menus. Out of the box:
 | Mic     | mic level             | mute / unmute the mic   |
 | Media   | next / previous track | play / pause            |
 | Launch  | pick a shortcut       | open it on the PC       |
-| Friends | scroll who's online   | page your group         |
+| Page    | —                     | page your group         |
 | Winter  | change Winter's pose  | Winter wags             |
 
 A long press in any menu opens Settings. Edit the Launch list under **Shortcuts** (Name shown on
-the Dial, Target = program name, full path, folder or URL; the first eight are sent).
+the Dial, Target = program name, full path, folder or URL, environment variables like
+`%LocalAppData%` allowed; the first eight are sent). It starts with Overwatch (Battle.net's
+`--exec="launch Pro"`), Discord and Chrome.
 
 ### Setting up the Dial's extras
 
@@ -101,14 +100,11 @@ All in Settings; the app sends them to the Dial when it connects (and whenever y
 - **Integrations → Weather → City** — e.g. "Seattle"; looked up once for its coordinates.
 - **Pager** — **ServerUrl** of your pager relay server (see `../PagerServer`, run behind a
   Cloudflare tunnel), a **Group** code (share the same code with your friends; it's the group's
-  secret) and the **Name** they see.
+  secret) and the **Name** they see. The Dial saves all three; any left empty here aren't sent,
+  so the Dial keeps the ones it was set up with (handy for setting one up before giving it away).
 - **QuietHours** — hours when the Dial doesn't beep for pages (they still show on screen).
-- **Bluetooth** — the Dial pairs as a Bluetooth media remote whenever this app isn't connected.
 - **Leds** (Winter & Dial → LEDs) — the CrowPanel's five RGB LEDs on/off and their brightness
   (1-100 %); sent as `ledOn` / `ledBright`. The M5 Dial has no LEDs and ignores them.
-- **Friends** — a free Steam Web API key + your 64-bit Steam ID, and any game **Servers**
-  (`minecraft` or `source`, host, port).
-- **NfcTags** — tap an unknown tag on the Dial and it appears here as "New tag"; set its Target.
 - **Updates** — release builds already know the repository they came from; **GitHubRepo**
   ("owner/name") overrides it (local builds have none, so updates stay off until you set it). The tray's **Update Dial firmware** installs the newest firmware right away.
 
@@ -126,7 +122,7 @@ Everything is in the Settings window (saved to `%AppData%\ESP32Companion\config.
   action (`VolumeUp`, `MediaPlayPause`, `LaunchApp`, `RunMacro`, `LaunchShortcut`, …). Set
   **Menu** to scope a binding to one Dial menu; a binding without one is the fallback.
 - **Shortcuts** — the Dial's Launch menu.
-- **Wifi / Pager / QuietHours / Bluetooth / Friends / NfcTags / Updates** — see above.
+- **Wifi / Pager / QuietHours / Leds / Updates** — see above.
 - **Monitoring / Display / Integrations / Firmware** — poll interval, panel theme/brightness,
   weather lat/lon, notification toggle, firmware manifest URL.
 
