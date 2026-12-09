@@ -109,6 +109,7 @@ enum LedFx : uint8_t {
   LEDS_CHASE,    // a comet sweeping back and forth over a faint glow; param = peak (0-255)
   LEDS_BREATHE,  // all LEDs slowly fading in and out; param = peak (0-255)
   LEDS_FILL,     // a progress bar across the LEDs; param = 0-100 %. Flashes don't interrupt it.
+  LEDS_PARTY,    // a rainbow racing round, with sparkles (the colour is ignored); param = peak
 };
 inline bool     ledReady = false;
 inline uint8_t  ledLevel = 0;          // brightness cap 0-255, 0 = all off
@@ -198,6 +199,7 @@ inline void ledsUpdate() {
 
   float k[CROW_LED_COUNT] = {};  // intensity per LED, 0-1
   uint32_t col = ledCol;
+  uint32_t cols[CROW_LED_COUNT] = {};  // a colour per LED (LEDS_PARTY), else 0 = `col`
   if (ledFlashMs && now - ledFlashStart < ledFlashMs && ledFx != LEDS_FILL) {
     const float per = (float)ledFlashMs / ledFlashBlinks;
     const float s = sinf((float)M_PI * fmodf((float)(now - ledFlashStart), per) / per);
@@ -230,6 +232,20 @@ inline void ledsUpdate() {
         }
         break;
       }
+      case LEDS_PARTY: {
+        for (int i = 0; i < CROW_LED_COUNT; i++) {
+          const float h = fmodf(t / 4.0f + i * 72.0f, 360.0f) / 60.0f;  // hue, 0-6
+          const float x = 1 - fabsf(fmodf(h, 2.0f) - 1);
+          const int s = (int)h;
+          const float r = (s == 0 || s == 5) ? 1 : (s == 1 || s == 4) ? x : 0;
+          const float g = (s == 1 || s == 2) ? 1 : (s == 0 || s == 3) ? x : 0;
+          const float b = (s == 3 || s == 4) ? 1 : (s == 2 || s == 5) ? x : 0;
+          cols[i] = ((uint32_t)(r * 255) << 16) | ((uint32_t)(g * 255) << 8) | (uint32_t)(b * 255);
+          const float spark = ((t / 90 + i * 7) % 11 == 0) ? 1.0f : 0.55f;  // now and then one flares
+          k[i] = spark * ledParam / 255.0f;
+        }
+        break;
+      }
       default: break;
     }
   }
@@ -244,11 +260,13 @@ inline void ledsUpdate() {
     }
   }
   uint8_t out[CROW_LED_COUNT * 3];
-  const uint8_t c[3] = {(uint8_t)(col >> 16), (uint8_t)(col >> 8), (uint8_t)col};
   const uint8_t ct[3] = {(uint8_t)(ledTickCol >> 16), (uint8_t)(ledTickCol >> 8), (uint8_t)ledTickCol};
-  for (int i = 0; i < CROW_LED_COUNT; i++)
+  for (int i = 0; i < CROW_LED_COUNT; i++) {
+    const uint32_t ci = cols[i] ? cols[i] : col;
+    const uint8_t c[3] = {(uint8_t)(ci >> 16), (uint8_t)(ci >> 8), (uint8_t)ci};
     for (int j = 0; j < 3; j++)
       out[i * 3 + j] = (uint8_t)min(255.0f, (c[j] * k[i] + ct[j] * kt[i]) * ledLevel / 255.0f + 0.5f);
+  }
   if (memcmp(out, ledShown, sizeof(out)) != 0) ledsSend(out);
 }
 

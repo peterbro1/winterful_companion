@@ -47,15 +47,23 @@ Swipe left or right to switch menus; turn the knob and press it to use one.
 | Media | next / previous track | play / pause |
 | Launch | pick a shortcut | open it |
 | Page | — | page your group "wanna play?" |
+| Score | pick win / loss | log it |
 | Winter | change pose | Winter wags |
 
 Hold the button to open the app's Settings; tap the screen and the dog wags. Switch screens you
 don't use off in Settings → Winter & Dial. A page from a friend takes over the whole screen whatever
 menu is up: press to answer "I'm in", swipe to dismiss.
 
+**Score** keeps tonight's wins and losses on the dial itself: turn one click right and press to log
+a win, one click left for a loss. A win gets a "VICTORY!" screen with confetti (and a rainbow on the
+CrowPanel's LEDs), a loss gets Winter napping under a rain cloud. The ring shows the share you've
+won, the card your streak. Two clicks right is undo, two clicks left is reset (press twice). The
+tally stays until you reset it, through restarts and updates.
+
 The CrowPanel's five RGB LEDs (along its bottom edge) are its notification lights, since it has no
 speaker; they stay off unless something needs you. Green chasing while a friend's "wanna play?"
-page is up, a short gold flash when a friend answers "I'm in", a slow dim amber breathe for a page
+page is up, a short gold flash when a friend answers "I'm in", a rainbow for a logged win and a
+dim red glow for a loss, a slow dim amber breathe for a page
 you missed (until you next touch the dial), and a blue bar filling up while an update installs.
 Since the board can't click or buzz, turning the knob steps a soft light one LED along per click, in the current screen's colour, and pressing it gives a brief dim blink. Switch them off or set their brightness in Settings →
 Winter & Dial → LEDs (sent as `ledOn` / `ledBright`); in quiet hours they're dimmed. The M5 Dial has

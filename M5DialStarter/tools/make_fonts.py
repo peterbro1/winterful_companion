@@ -3,7 +3,7 @@ VLW format LovyanGFX / M5GFX draws with smooth edges, as arrays in flash.
 
     python M5DialStarter/tools/make_fonts.py
 
-Needs Pillow. Each font is ASCII plus the degree sign and the ellipsis; the firmware only shows
+Needs Pillow. Each font is ASCII plus the degree sign, the ellipsis, the en dash and the middle dot; the firmware only shows
 those (anything else is drawn as a space).
 """
 import os
@@ -24,7 +24,7 @@ FONTS = [
     ("VLW_VALUE", 23, 700),   # the main value in the info card
     ("VLW_HUGE", 30, 700),    # names on the page screen and the splash
 ]
-CHARS = [chr(c) for c in range(0x20, 0x7F)] + ["°", "…"]
+CHARS = sorted([chr(c) for c in range(0x20, 0x7F)] + ["°", "·", "–", "…"])  # by code point, for the lookup
 
 
 def vlw(size, weight):

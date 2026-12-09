@@ -84,6 +84,7 @@ Swipe left/right on the Dial to switch menus. Out of the box:
 | Media   | next / previous track | play / pause            |
 | Launch  | pick a shortcut       | open it on the PC       |
 | Page    | —                     | page your group         |
+| Score   | pick win / loss / undo / reset | do it (on the Dial; not sent) |
 | Winter  | change Winter's pose  | Winter wags             |
 
 A long press in any menu opens Settings. Edit the Launch list under **Shortcuts** (Name shown on

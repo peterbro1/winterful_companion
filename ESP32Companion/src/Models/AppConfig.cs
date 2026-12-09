@@ -507,15 +507,17 @@ public sealed class ScreensConfig
     public bool Launch { get; set; } = true;
     public bool Friends { get; set; } = true;
     public bool Dog { get; set; } = true;
+    /// <summary>The win/loss tally (kept on the Dial itself).</summary>
+    public bool Score { get; set; } = true;
 
-    /// <summary>Bit n = the firmware's menu n (clock, volume, mic, media, launch, page, dog); never 0.
+    /// <summary>Bit n = the firmware's menu n (clock, volume, mic, media, launch, page, dog, score); never 0.
     /// <see cref="Friends"/> is the Page screen (it kept its old name so saved settings still load).</summary>
     public int Mask()
     {
-        bool[] on = { Clock, Volume, Mic, Media, Launch, Friends, Dog };
+        bool[] on = { Clock, Volume, Mic, Media, Launch, Friends, Dog, Score };
         int m = 0;
         for (int i = 0; i < on.Length; i++) if (on[i]) m |= 1 << i;
-        return m == 0 ? 0x7F : m;
+        return m == 0 ? 0xFF : m;
     }
 }
 

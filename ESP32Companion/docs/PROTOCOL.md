@@ -80,7 +80,8 @@ Every input carries the current `menu`. The app first looks for a binding scoped
 (`ControlBinding.Menu`), then falls back to the unscoped one, so older firmware (no `menu`) keeps
 the unscoped bindings. In `launch` the device scrolls the shortcut list itself (names from `Menu`)
 and the press sends `item`; the `LaunchShortcut` action opens `Shortcuts[item]`. The device uses
-`Media.title`/`playing` for the Media menu. Strings are ASCII on screen: `\uXXXX` outside ASCII shows as a close stand-in or `?`.
+`Media.title`/`playing` for the Media menu. The `score` menu (fw ≥ 1.4.7, a win/loss tally kept on
+the device) sends no knob turns or short presses; a long press is still sent. Strings are ASCII on screen: `\uXXXX` outside ASCII shows as a close stand-in or `?`.
 
 ## Firmware 1.4 additions
 
@@ -107,7 +108,7 @@ last keyboard/mouse input on the PC; the dog dozes off when you've been away a w
   "weatherOn":true, "lat":47.61, "lon":-122.33, "fahrenheit":true,
   "pagerOn":true, "group":"k3x9q2ab7m4p", "name":"Sam", "pagerUrl":"https://pager.example.com",  // each omitted unless set in the app: the Dial keeps its own (app 1.4.6+)
   "quietFrom":23, "quietTo":7,                    // quiet hours: no beeps for pages (-1 = off)
-  "menus":127,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends (the Page screen), dog (Winter)
+  "menus":255,                                    // screens shown: bit n = clock, volume, mic, media, launch, friends (the Page screen), dog (Winter), score (fw ≥ 1.4.7)
   "ledOn":true, "ledBright":40,                   // CrowPanel LEDs on/off + brightness 1-100 % (fw 1.4.4+; M5 Dial ignores)
   "otaUrl":"https://.../manifest.json" }          // empty = no online update check
 ```

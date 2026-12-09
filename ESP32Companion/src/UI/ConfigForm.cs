@@ -45,7 +45,7 @@ public sealed class ConfigForm : Form
     // Winter & Dial
     private readonly CheckBox _quiet = new() { Text = "Quiet hours: no beeps", AutoSize = true };
     private readonly NumericUpDown _quietFrom = Hour(), _quietTo = Hour();
-    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Page", "Winter" };
+    private static readonly string[] ScreenNames = { "Clock", "Volume", "Mic", "Media", "Launch", "Page", "Score", "Winter" };  // swipe order
     private readonly CheckBox[] _screens = ScreenNames.Select(n => new CheckBox { Text = n, AutoSize = true }).ToArray();
     private readonly CheckBox _ledsOn = new() { Text = "LEDs on", AutoSize = true };
     private readonly NumericUpDown _ledBright = new() { Minimum = 1, Maximum = 100, Increment = 5, Width = 56 };
@@ -241,7 +241,7 @@ public sealed class ConfigForm : Form
             ? $"Only for the dial connected now ({dial!.Dev}). Leave it empty to use your name; handy with two dials on one PC."
             : "Connect a dial to give it a name of its own (handy with two dials on one PC).";
 
-        bool[] screens = { c.Screens.Clock, c.Screens.Volume, c.Screens.Mic, c.Screens.Media, c.Screens.Launch, c.Screens.Friends, c.Screens.Dog };
+        bool[] screens = { c.Screens.Clock, c.Screens.Volume, c.Screens.Mic, c.Screens.Media, c.Screens.Launch, c.Screens.Friends, c.Screens.Score, c.Screens.Dog };
         for (int i = 0; i < _screens.Length; i++) _screens[i].Checked = screens[i];
         _ledsOn.Checked = c.Leds.Enabled;
         _ledBright.Value = Math.Clamp(c.Leds.Brightness, 1, 100);
@@ -290,7 +290,8 @@ public sealed class ConfigForm : Form
         c.Screens.Media = _screens[3].Checked;
         c.Screens.Launch = _screens[4].Checked;
         c.Screens.Friends = _screens[5].Checked;
-        c.Screens.Dog = _screens[6].Checked;
+        c.Screens.Score = _screens[6].Checked;
+        c.Screens.Dog = _screens[7].Checked;
         c.Leds.Enabled = _ledsOn.Checked;
         c.Leds.Brightness = (int)_ledBright.Value;
 

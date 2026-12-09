@@ -37,7 +37,7 @@
 #include "net.h"
 #include "ui_fonts.h"
 
-#define FW_VERSION "1.4.6"
+#define FW_VERSION "1.4.7"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -96,11 +96,14 @@ int      stIdleSec   = -1;      // seconds since the last keyboard / mouse input
 // to the PC carries the menu name and the app maps it per menu; Clock, Launch, Page and Winter also
 // act here. The ring and the pill show the current menu's value.
 // MENU_FRIENDS is the Page screen and MENU_DOG is Winter's; their wire names stay "friends" / "dog".
-enum MenuId : uint8_t { MENU_CLOCK, MENU_VOLUME, MENU_MIC, MENU_MEDIA, MENU_LAUNCH, MENU_FRIENDS, MENU_DOG, MENU_COUNT };
-const char* const MENU_NAMES[MENU_COUNT]  = {"clock", "volume", "mic", "media", "launch", "friends", "dog"};  // on the wire
-const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Page", "Winter"};
+// A MenuId is also the menu's bit in the app's "menus" mask, so new menus go on the end; the
+// swipe order is MENU_ORDER.
+enum MenuId : uint8_t { MENU_CLOCK, MENU_VOLUME, MENU_MIC, MENU_MEDIA, MENU_LAUNCH, MENU_FRIENDS, MENU_DOG, MENU_SCORE, MENU_COUNT };
+const char* const MENU_NAMES[MENU_COUNT]  = {"clock", "volume", "mic", "media", "launch", "friends", "dog", "score"};  // on the wire
+const char* const MENU_TITLES[MENU_COUNT] = {"Clock", "Volume", "Mic", "Media", "Launch", "Page", "Winter", "Score"};
+const uint8_t MENU_ORDER[MENU_COUNT] = {MENU_CLOCK, MENU_VOLUME, MENU_MIC, MENU_MEDIA, MENU_LAUNCH, MENU_FRIENDS, MENU_SCORE, MENU_DOG};
 // Which menus are on (bit n = MenuId n), from the app's Settings; kept in flash under "menus".
-constexpr uint8_t ALL_MENUS = (1 << MENU_COUNT) - 1;
+constexpr uint8_t ALL_MENUS = (uint8_t)((1u << MENU_COUNT) - 1);
 uint8_t  menuMask = ALL_MENUS;
 uint8_t  menu = MENU_VOLUME;
 uint32_t menuShowUntil = 0;     // show the menu's title in the pill until this time
@@ -113,6 +116,34 @@ int      shortcutCount = 0;
 int      shortcutSel   = 0;
 
 uint32_t launchFlashUntil = 0;  // "opening" in the pill after a Launch press
+
+// Score menu: tonight's wins and losses, kept on the Dial (flash key "score") until reset by hand.
+// The knob picks what a press does: one detent right = log a win, left = a loss; two right = undo
+// the last one, two left = reset (asks twice). It drifts back to neutral when left alone.
+struct ScoreTally {
+  uint16_t wins = 0, losses = 0;
+  uint32_t hist = 0;     // the latest results, newest in bit 0 (1 = win), for undo and streaks
+  uint8_t  histLen = 0;  // how many bits of hist are real (at most 32)
+};
+ScoreTally score;
+int8_t   scoreSel = 0;          // -2 reset, -1 loss, 0 neutral, +1 win, +2 undo
+uint32_t scoreSelMs = 0;        // last turn or press on the Score menu
+bool     resetArmed = false;    // "Sure?" - the next press clears the tally
+constexpr uint32_t SCORE_IDLE_MS = 4000;
+
+// A logged game takes over the screen for a moment (see updateCelebration).
+struct Celebration {
+  bool     on = false;
+  bool     win = true;
+  uint32_t since = 0, until = 0;
+  bool     drawn = false;
+  int      ringShown = 0;
+  uint8_t  frame = 0;
+  uint32_t nextFrame = 0, nextFx = 0;
+  uint8_t  note = 0;            // the Dial's little tune
+  const char* quip = "";
+};
+Celebration celeb;
 
 // Media menu: what's playing (MSG_MEDIA).
 char     mediaTitle[40] = "";
@@ -172,7 +203,7 @@ uint32_t fwSize = 0, fwNext = 0, fwLastMs = 0;
 bool     ledOn = true;
 uint8_t  ledBright = 40;        // 1-100 %
 constexpr uint32_t LED_GREEN = 0x00FF30, LED_GOLD = 0xFFB000, LED_AMBER = 0xFF5A00,
-                   LED_BLUE = 0x0050FF, LED_TAP = 0xFFD0A0;
+                   LED_BLUE = 0x0050FF, LED_TAP = 0xFFD0A0, LED_RED = 0xFF1808;
 
 // What the screen's overlay currently shows (see updateOverlay). Defined up here, before any
 // function, because the Arduino build inserts auto-generated prototypes above the first function.
@@ -184,6 +215,7 @@ struct OverlayState {
   uint8_t  menuMask = 0;
   int      ringVal = -1;        // 0-100 fill of the gauge, -1 = empty
   uint16_t ringCol = 0;
+  uint16_t ringTrack = 0;       // the unfilled part (the Score ring's losses are red)
   uint8_t  pillLines = 1;       // 1 = one centred line, 2 = value over a label
   uint8_t  pillKind = 0;        // what the card is showing (see PillKind); a new kind slides in
   uint16_t bigCol = 0;
@@ -191,7 +223,7 @@ struct OverlayState {
   char     big[24] = "", small[24] = "";
 };
 OverlayState shown;
-enum PillKind : uint8_t { PK_UPDATE = 1, PK_TITLE, PK_POPUP, PK_MISSED, PK_VALUE, PK_VALUE_ALT, PK_VALUE_FLASH };
+enum PillKind : uint8_t { PK_UPDATE = 1, PK_TITLE, PK_POPUP, PK_MISSED, PK_VALUE, PK_VALUE_ALT, PK_VALUE_FLASH, PK_SCORE_PICK };
 
 // ---- animation state -----------------------------------------------------------------------
 // Everything moves on its own ~60 fps clock and only repaints its own small area, so nothing ever
@@ -215,9 +247,10 @@ struct RingAnim {
   bool     drawn = false;          // the ring is on the panel at `val` / `col`
   int      val = 0;                // 0-100 as drawn
   uint16_t col = 0;
+  uint16_t track = 0;              // the unfilled part's colour as drawn
   uint8_t  menu = 255;             // the menu whose gauge is drawn
   int      target = 0;
-  uint16_t targetCol = 0;
+  uint16_t targetCol = 0, targetTrack = 0;
   uint8_t  targetMenu = 255;
   uint32_t next = 0;
 };
@@ -482,9 +515,14 @@ static void closePage() {
 
 // Menus that are switched on, in order. Never empty: an all-off mask means all on.
 static bool menuOn(uint8_t m) { return menuMask & (1 << m); }
+static int orderPos(uint8_t m) {
+  for (int i = 0; i < MENU_COUNT; i++) if (MENU_ORDER[i] == m) return i;
+  return 0;
+}
 static uint8_t nextMenu(uint8_t from, int dir) {
+  const int p = orderPos(from);
   for (int i = 1; i <= MENU_COUNT; i++) {
-    uint8_t m = (uint8_t)((from + dir * i + MENU_COUNT * 2) % MENU_COUNT);
+    const uint8_t m = MENU_ORDER[(p + dir * i + MENU_COUNT * 2) % MENU_COUNT];
     if (menuOn(m)) return m;
   }
   return from;
@@ -537,7 +575,7 @@ static void ledsApplyLevel() {
   hw::ledsLevel(pct ? (uint8_t)max(1, pct * 255 / 100) : 0);
 }
 // Most important first: an update installing (blue progress), a "wanna play?" page on screen (green
-// chase), a page nobody answered (slow dim amber breathing until the Dial is next touched). A knob
+// chase), a win (rainbow) or loss (dim red) being shown, a page nobody answered (slow dim amber breathing until the Dial is next touched). A knob
 // press gives a brief dim blink over whatever is showing (not over an update's progress).
 static void updateLeds() {
   if (!hw::hasLeds()) return;
@@ -545,6 +583,8 @@ static void updateLeds() {
   const int updating = fwActive ? (int)(fwNext * 100 / max<uint32_t>(fwSize, 1)) : netSt.otaProgress;
   if (updating >= 0)                       hw::ledsEffect(hw::LEDS_FILL, LED_BLUE, (uint8_t)min(updating, 100));
   else if (pageAlert.on && pageAlert.play) hw::ledsEffect(hw::LEDS_CHASE, LED_GREEN);
+  else if (celeb.on && celeb.win)          hw::ledsEffect(hw::LEDS_PARTY, 0, 255);
+  else if (celeb.on)                       hw::ledsEffect(hw::LEDS_BREATHE, LED_RED, 150);
   else if (missed.count)                   hw::ledsEffect(hw::LEDS_BREATHE, LED_AMBER, 110);
   else                                     hw::ledsEffect(hw::LEDS_OFF);
   hw::ledsUpdate();
@@ -557,7 +597,13 @@ static void loadPrefs() {
   if (prefs.getBytesLength("net") == sizeof(NetConfig)) prefs.getBytes("net", &netCfg, sizeof(NetConfig));
   if (prefs.getBytesLength("prefs") == sizeof(DialPrefs)) prefs.getBytes("prefs", &prefsData, sizeof(DialPrefs));
   menuMask = prefs.getUChar("menus", ALL_MENUS) & ALL_MENUS;
+  // A mask saved before the Score menu existed has no bit for it: show it (the app can hide it).
+  if (prefs.getUChar("menuBits", 7) < MENU_COUNT) {
+    if (prefs.isKey("menus")) { menuMask |= 1 << MENU_SCORE; prefs.putUChar("menus", menuMask); }
+    prefs.putUChar("menuBits", MENU_COUNT);
+  }
   if (!menuMask) menuMask = ALL_MENUS;
+  if (prefs.getBytesLength("score") == sizeof(ScoreTally)) prefs.getBytes("score", &score, sizeof(ScoreTally));
   if (!menuOn(menu)) menu = nextMenu(menu, 1);
   ledOn = prefs.getBool("ledOn", true);
   ledBright = constrain(prefs.getUChar("ledBright", 40), 1, 100);
@@ -880,6 +926,8 @@ const uint16_t     RING_GOOD  = rgb(80, 220, 120);
 const uint16_t     RING_WARN  = rgb(240, 200, 60);
 const uint16_t     RING_BAD   = rgb(240, 80, 80);
 const uint16_t     RING_CLOCK = rgb(160, 168, 220);
+const uint16_t     RING_LOSSES = rgb(120, 36, 46);         // the Score ring's unfilled part
+const uint16_t     WIN_GOLD   = rgb(255, 200, 60);
 const uint16_t     PILL_EDGE  = rgb(0, 200, 255);          // the accent: menu names, tags
 const uint16_t     CARD       = rgb(18, 30, 24);           // the info card on the grass
 const uint16_t     CARD_ALERT = rgb(74, 40, 10);
@@ -960,6 +1008,7 @@ static void drawFitted(LovyanGFX& g, const char* text, int x, int y, int maxW,
 // stray pixels, and the edges and round ends come out smooth. A change only renders the pixels
 // near the levels that changed.
 int32_t ringBg = -1;  // what's behind the ring: -1 = the scene (sky, grass), else a flat colour
+uint16_t ringTrack = RING_TRACK;  // the unfilled part
 
 static uint16_t mix565(uint16_t a, uint16_t b, int k) {  // k = 0..256 of b over a
   const int ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31;
@@ -1047,7 +1096,7 @@ static void ringRender(int v, uint16_t col, float lo, float hi) {
             if (t >= lo && t <= hi) {
               uint16_t c = bg;
               const int kt = strokeCover(dx, dy, d, t, 0, RING_SWEEP, tsx, tsy, tex, tey);
-              if (kt) c = mix565(c, RING_TRACK, kt);
+              if (kt) c = mix565(c, ringTrack, kt);
               if (v > 0) {
                 const int kv = strokeCover(dx, dy, d, t, 0, tv, tsx, tsy, vex, vey);
                 if (kv) c = mix565(c, col, kv);
@@ -1085,8 +1134,9 @@ static void ringPaint(int from, int to, uint16_t col) {
 static void ringStep(uint32_t now) {
   RingAnim& r = ringAnim;
   if (!r.drawn || (int32_t)(now - r.next) < 0) return;
-  if (r.menu == r.targetMenu && r.col != r.targetCol) {  // same gauge, new colour (muted...): at once
-    r.col = r.targetCol;
+  if (r.menu == r.targetMenu && (r.col != r.targetCol || r.track != r.targetTrack)) {
+    r.col = r.targetCol;  // same gauge, new colours (muted, or the first game logged): at once
+    r.track = ringTrack = r.targetTrack;
     ringDraw(r.val, r.col);
   }
   if (r.menu != r.targetMenu) {
@@ -1099,6 +1149,7 @@ static void ringStep(uint32_t now) {
     }
     r.menu = r.targetMenu;
     r.col = r.targetCol;
+    if (r.track != r.targetTrack) { r.track = ringTrack = r.targetTrack; ringDraw(0, r.col); }
   }
   if (r.val == r.target) return;
   const int d = r.target - r.val;
@@ -1222,6 +1273,7 @@ static bool swipeStep(uint32_t now) {
 static void splash() {
   auto& lcd = LCD;
   ringBg = SKY;
+  ringTrack = RING_TRACK;
   lcd.fillScreen(SKY);
   lcd.setTextDatum(middle_center);
   lcd.setFont(uiFont(F_HUGE));
@@ -1273,6 +1325,7 @@ static void updatePageScreen() {
     }
     lcd.fillScreen(PAGE_BG);
     ringBg = PAGE_BG;
+    ringTrack = RING_TRACK;
     ringDraw(0, accent);
     lcd.startWrite();
     lcd.setTextDatum(middle_center);
@@ -1309,6 +1362,285 @@ static void updatePageScreen() {
     pageAlert.frame = (pageAlert.frame + 1) % a.count;
     pageAlert.nextFrame = now + a.frameMs;
   }
+}
+
+// ---- win / loss celebrations -------------------------------------------------------------------
+// Logging a game on the Score menu takes over the screen for a few seconds (any input ends it early):
+//   * a win: "VICTORY!" in gold, Winter wagging, the ring sweeping round in gold and confetti
+//     bursting out from behind the words, then drifting down; the LEDs party;
+//   * a loss: "DEFEAT", Winter napping under a rain cloud, the ring showing the night so far; the
+//     LEDs glow a dim red.
+// Like the page screen it's drawn straight to the panel: the words once, the confetti as small rects
+// that never touch the words or the dog, the dog (and the rain behind it) composed in strips.
+const uint16_t WIN_BG  = rgb(22, 16, 50);
+const uint16_t LOSS_BG = rgb(20, 22, 30);
+const uint16_t CLOUD   = rgb(96, 102, 122);
+const uint16_t RAIN    = rgb(110, 150, 215);
+const uint16_t DEFEAT_RED = rgb(230, 100, 100);
+constexpr uint32_t WIN_SHOW_MS = 3800, LOSS_SHOW_MS = 3200, CELEB_RING_MS = 700, CELEB_FX_MS = 30;
+constexpr int WIN_DOG_Y = 26;
+constexpr int RAIN_X = CX - SPRITE_W / 2, RAIN_Y = 48, RAIN_H = 68, LOSS_DOG_Y = 52;  // rain behind the dog
+
+const char* const WIN_QUIPS[]  = {"gg ez", "Winter approves!", "play of the game", "team diff",
+                                  "who's the carry?", "Winter called it", "too easy", "good dog energy"};
+const char* const LOSS_QUIPS[] = {"next one's ours", "Winter still loves you", "shake it off",
+                                  "blame the healers", "deep breath. queue?", "it happens", "we go again",
+                                  "they got lucky"};
+
+struct Confetti {
+  int16_t x, y, vx, vy;         // 1/16 px, and 1/16 px per frame
+  uint8_t col;
+  bool    alive, drawn;
+  int16_t dx, dy;               // where it was last drawn
+  uint8_t dw, dh;
+};
+constexpr int CONFETTI_N = 30;
+Confetti confetti[CONFETTI_N];
+const uint16_t CONFETTI_COLS[] = {WIN_GOLD, RING_GOOD, PILL_EDGE, rgb(255, 110, 180), rgb(250, 250, 250), rgb(180, 130, 255)};
+struct Drop { int16_t x, y; uint8_t v; };
+constexpr int DROP_N = 9;
+Drop drops[DROP_N];
+struct KeepOut { int16_t x, y, w, h; };
+KeepOut keepOut[4];
+int keepN = 0;
+uint16_t celebFrames = 0;
+
+static int rnd(int lo, int hi) { return lo + (int)(esp_random() % (uint32_t)(hi - lo + 1)); }
+
+// The confetti stays off the words, the dog and the ring.
+static bool keptOut(int x, int y, int w, int h) {
+  for (int i = 0; i < keepN; i++) {
+    const KeepOut& r = keepOut[i];
+    if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) return true;
+  }
+  const int dx = x + w / 2 - CX, dy = y + h / 2 - CY;
+  return dx * dx + dy * dy > 100 * 100;
+}
+static void keepRect(int x, int y, int w, int h) {
+  if (keepN < 4) keepOut[keepN++] = {(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h};
+}
+// Centred text, kept clear of the confetti.
+static void celebText(const char* t, int cy, int font, uint16_t col, uint16_t bg) {
+  auto& lcd = LCD;
+  lcd.setFont(uiFont(font));
+  lcd.setTextColor(col, bg);
+  lcd.drawString(t, CX, cy);
+  const int w = lcd.textWidth(t) + 8, h = lcd.fontHeight() + 6;
+  keepRect(CX - w / 2, cy - h / 2, w, h);
+}
+
+static void confettiSpawnTop(int i) {
+  Confetti& p = confetti[i];
+  const int x = rnd(CX - 70, CX + 70);
+  const int top = CY - (int)sqrtf(100.0f * 100.0f - (float)(x - CX) * (x - CX)) + 3;
+  p.x = x * 16; p.y = top * 16;
+  p.vx = rnd(-10, 10); p.vy = rnd(10, 26);
+}
+
+static void startCelebration(bool win) {
+  celeb.on = true;
+  celeb.win = win;
+  celeb.since = millis();
+  celeb.until = celeb.since + (win ? WIN_SHOW_MS : LOSS_SHOW_MS);
+  celeb.drawn = false;
+  celeb.note = 0;
+  celeb.quip = win ? WIN_QUIPS[rnd(0, sizeof(WIN_QUIPS) / sizeof(WIN_QUIPS[0]) - 1)]
+                   : LOSS_QUIPS[rnd(0, sizeof(LOSS_QUIPS) / sizeof(LOSS_QUIPS[0]) - 1)];
+  popup.until = 0;
+}
+static void endCelebration() {
+  if (!celeb.on) return;
+  celeb.on = false;
+  shown.valid = false;  // repaint the whole menu screen
+  dirty = true;
+}
+
+// Winter asleep with the rain falling behind, composed a strip at a time.
+static void drawRainBox(int f) {
+  const uint8_t* art = DOG_ANIMS[ANIM_SLEEP].frames + f * SPRITE_W * SPRITE_H;
+  const uint16_t bg = swap16(LOSS_BG), rain = swap16(RAIN);
+  constexpr int ROWS = (int)(sizeof(strip) / sizeof(strip[0])) / SPRITE_W;
+  auto& lcd = LCD;
+  lcd.startWrite();
+  for (int y0 = 0; y0 < RAIN_H; y0 += ROWS) {
+    const int rows = min(ROWS, RAIN_H - y0);
+    for (int r = 0; r < rows; r++) {
+      const int sy = RAIN_Y + y0 + r;
+      uint16_t* row = strip + r * SPRITE_W;
+      for (int i = 0; i < SPRITE_W; i++) row[i] = bg;
+      for (const Drop& d : drops)
+        if (sy >= d.y && sy < d.y + 6 && d.x >= RAIN_X && d.x < RAIN_X + SPRITE_W) row[d.x - RAIN_X] = rain;
+      const int dy = sy - LOSS_DOG_Y;
+      if (dy >= 0 && dy < SPRITE_H) {
+        const uint8_t* px = art + dy * SPRITE_W;
+        for (int x = 0; x < SPRITE_W; x++) if (px[x]) row[x] = dogPal[px[x]];
+      }
+    }
+    lcd.pushImage(RAIN_X, RAIN_Y + y0, SPRITE_W, rows, (const lgfx::swap565_t*)strip);
+  }
+  lcd.endWrite();
+}
+
+static void updateCelebration() {
+  auto& lcd = LCD;
+  const uint32_t now = millis();
+  const bool win = celeb.win;
+  const uint16_t bg = win ? WIN_BG : LOSS_BG;
+  const int games = score.wins + score.losses;
+  const int share = games ? score.wins * 100 / games : 0;
+  if (!celeb.drawn) {
+    celeb.drawn = true;
+    celeb.ringShown = 0;
+    celeb.frame = 0;
+    celeb.nextFrame = celeb.nextFx = 0;
+    celebFrames = 0;
+    keepN = 0;
+    for (int r = 20; r < 170; r += 25) {  // the circle opening out, as for a page
+      lcd.fillCircle(CX, CY, r, bg);
+      delay(10);
+    }
+    lcd.fillScreen(bg);
+    ringBg = bg;
+    ringTrack = win ? RING_TRACK : RING_LOSSES;
+    ringDraw(0, win ? WIN_GOLD : RING_GOOD);
+    char line[24];
+    snprintf(line, sizeof(line), "%u \xE2\x80\x93 %u", score.wins, score.losses);
+    lcd.startWrite();
+    lcd.setTextDatum(middle_center);
+    if (win) {
+      keepRect(CX - SPRITE_W / 2, WIN_DOG_Y, SPRITE_W, SPRITE_H);
+      celebText("VICTORY!", 114, F_HUGE, WIN_GOLD, bg);
+      celebText(line, 146, F_VALUE, TFT_WHITE, bg);
+      celebText(celeb.quip, 172, F_LABEL, PILL_TEXT, bg);
+    } else {
+      lcd.fillSmoothCircle(CX - 16, 36, 11, CLOUD);
+      lcd.fillSmoothCircle(CX + 3, 30, 14, CLOUD);
+      lcd.fillSmoothCircle(CX + 20, 37, 10, CLOUD);
+      lcd.fillSmoothRoundRect(CX - 28, 36, 56, 11, 5, CLOUD);
+      celebText("DEFEAT", 140, F_HUGE, DEFEAT_RED, bg);
+      celebText(line, 168, F_VALUE, PILL_TEXT, bg);
+      celebText(celeb.quip, 192, F_LABEL, PILL_DIM, bg);
+    }
+    lcd.endWrite();
+    for (Confetti& p : confetti) {  // a burst from behind the words
+      p.x = CX * 16; p.y = 118 * 16;
+      p.vx = rnd(-46, 46); p.vy = rnd(-78, -30);
+      p.col = rnd(0, sizeof(CONFETTI_COLS) / sizeof(CONFETTI_COLS[0]) - 1);
+      p.alive = win; p.drawn = false;
+    }
+    for (Drop& d : drops) { d.x = rnd(RAIN_X + 6, RAIN_X + SPRITE_W - 7); d.y = RAIN_Y - rnd(0, RAIN_H); d.v = rnd(3, 5); }
+  }
+
+  // The Dial's little tune: up for a win, down for a loss.
+  static const uint16_t WIN_NOTES[] = {1047, 1319, 1568, 2093}, LOSS_NOTES[] = {784, 659, 523};
+  const uint16_t* notes = win ? WIN_NOTES : LOSS_NOTES;
+  const uint8_t nNotes = win ? 4 : 3;
+  const uint32_t step = win ? 120 : 260;
+  if (celeb.note < nNotes && now - celeb.since >= celeb.note * step) {
+    hw::tone(notes[celeb.note], win ? (celeb.note == nNotes - 1 ? 260 : 100) : 220);
+    celeb.note++;
+  }
+
+  // The ring sweeps in: all gold for a win, the night's share of wins for a loss.
+  const int target = win ? 100 : share;
+  const int pct = (int)(easeOut((now - celeb.since) / (float)CELEB_RING_MS) * target);
+  if (pct != celeb.ringShown) {
+    ringPaint(celeb.ringShown, pct, win ? WIN_GOLD : RING_GOOD);
+    celeb.ringShown = pct;
+  }
+
+  // Winter.
+  if ((int32_t)(now - celeb.nextFrame) >= 0) {
+    const DogAnim& a = DOG_ANIMS[win ? ANIM_WAG : ANIM_SLEEP];
+    celeb.frame = (celeb.frame + 1) % a.count;
+    celeb.nextFrame = now + a.frameMs;
+    if (win) drawDogSmall(CX - SPRITE_W / 2, WIN_DOG_Y, ANIM_WAG, celeb.frame, bg);
+  }
+
+  if ((int32_t)(now - celeb.nextFx) < 0) return;
+  celeb.nextFx = now + CELEB_FX_MS;
+  celebFrames++;
+  if (!win) {  // the rain
+    for (Drop& d : drops) {
+      d.y += d.v;
+      if (d.y >= RAIN_Y + RAIN_H) { d.x = rnd(RAIN_X + 6, RAIN_X + SPRITE_W - 7); d.y = RAIN_Y - rnd(0, 12); d.v = rnd(3, 5); }
+    }
+    drawRainBox(celeb.frame);
+    return;
+  }
+  // The confetti: rubbed out where it was, moved, drawn where it's allowed. Pieces that fall out
+  // of the circle come back in at the top until near the end.
+  const bool respawn = celeb.until - now > 900;
+  lcd.startWrite();
+  for (Confetti& p : confetti)
+    if (p.drawn) { lcd.fillRect(p.dx, p.dy, p.dw, p.dh, bg); p.drawn = false; }
+  for (int i = 0; i < CONFETTI_N; i++) {
+    Confetti& p = confetti[i];
+    if (!p.alive) continue;
+    p.vy = min<int16_t>(p.vy + 3, 34);
+    p.vx += (int16_t)rnd(-2, 2);
+    p.x += p.vx;
+    p.y += p.vy;
+    const int x = p.x / 16, y = p.y / 16;
+    const int ddx = x - CX, ddy = y - CY;
+    if (ddy > 0 && ddx * ddx + ddy * ddy > 104 * 104) {  // fell out of the bottom
+      if (respawn) confettiSpawnTop(i); else p.alive = false;
+      continue;
+    }
+    const bool flip = ((celebFrames >> 2) + i) & 1;  // flutters
+    const int w = flip ? 4 : 3, h = flip ? 3 : 4;
+    if (keptOut(x, y, w, h)) continue;
+    lcd.fillRect(x, y, w, h, CONFETTI_COLS[p.col]);
+    p.drawn = true; p.dx = x; p.dy = y; p.dw = w; p.dh = h;
+  }
+  lcd.endWrite();
+}
+
+// ---- score -----------------------------------------------------------------------------------
+static void saveScore() { prefs.putBytes("score", &score, sizeof(ScoreTally)); }
+static void scoreLog(const char* what) {
+  char msg[48];
+  snprintf(msg, sizeof(msg), "score: %s (%u-%u)", what, score.wins, score.losses);
+  sendLog("info", msg);
+}
+static void logGame(bool win) {
+  uint16_t& n = win ? score.wins : score.losses;
+  if (n < 9999) n++;
+  score.hist = (score.hist << 1) | (win ? 1u : 0u);
+  if (score.histLen < 32) score.histLen++;
+  saveScore();
+  scoreLog(win ? "win" : "loss");
+  startCelebration(win);
+}
+static void undoGame() {
+  if (!score.histLen) { showPopup("Undo", "nothing yet", PILL_DIM, 1800); return; }
+  const bool win = score.hist & 1;
+  uint16_t& n = win ? score.wins : score.losses;
+  if (n) n--;
+  score.hist >>= 1;
+  score.histLen--;
+  saveScore();
+  scoreLog(win ? "undid a win" : "undid a loss");
+  showPopup("Undone", win ? "was a win" : "was a loss", PILL_EDGE, 2000);
+}
+static void resetScore() {
+  score = ScoreTally();
+  saveScore();
+  scoreLog("reset");
+  showPopup("Cleared", "fresh start!", RING_WARN, 2000);
+}
+// A press on the Score menu does what the knob picked.
+static void scorePress() {
+  scoreSelMs = millis();
+  const int sel = scoreSel;
+  if (sel != -2) resetArmed = false;
+  if (sel == 1 || sel == -1) { scoreSel = 0; logGame(sel > 0); }
+  else if (sel == 2) { scoreSel = 0; undoGame(); }
+  else if (sel == -2) {
+    if (resetArmed) { resetArmed = false; scoreSel = 0; resetScore(); }
+    else resetArmed = true;
+  } else showPopup("Turn first", "then press", PILL_EDGE, 2000);
+  dirty = true;
 }
 
 // ---- overlay -------------------------------------------------------------------------------
@@ -1355,6 +1687,22 @@ static const char* poseLabel(DogAnimId a) {
   }
 }
 
+// The Score card's second line: a streak, the share won, or how to start.
+static int scoreStreak(bool& won) {
+  won = score.hist & 1;
+  int n = 0;
+  while (n < score.histLen && (((score.hist >> n) & 1) != 0) == won) n++;
+  return n;
+}
+static void scoreLine(char* out, size_t n) {
+  const int games = score.wins + score.losses;
+  bool won;
+  const int streak = scoreStreak(won);
+  if (!games) strlcpy(out, "turn: win/loss", n);
+  else if (streak >= 3) snprintf(out, n, won ? "%d-win streak!" : "%d-loss streak", streak);
+  else snprintf(out, n, "won %d%%", score.wins * 100 / games);
+}
+
 static OverlayState currentOverlay() {
   const uint32_t now = millis();
   OverlayState s;
@@ -1371,6 +1719,7 @@ static OverlayState currentOverlay() {
   // Ring: the menu's gauge.
   s.ringVal = -1;
   s.ringCol = RING_VALUE;
+  s.ringTrack = RING_TRACK;
   switch (menu) {
     case MENU_CLOCK: {
       struct tm t;
@@ -1389,6 +1738,13 @@ static OverlayState currentOverlay() {
       s.ringVal = shortcutCount > 0 ? (shortcutSel + 1) * 100 / shortcutCount : -1;
       s.ringCol = RING_LAUNCH;
       break;
+    case MENU_SCORE:  // the share of games won, green, over the losses in red
+      if (score.wins + score.losses) {
+        s.ringVal = score.wins * 100 / (score.wins + score.losses);
+        s.ringCol = RING_GOOD;
+        s.ringTrack = RING_LOSSES;
+      }
+      break;
     default:  // Media, Page and Winter have no gauge
       break;
   }
@@ -1405,7 +1761,7 @@ static OverlayState currentOverlay() {
   }
   if (now < menuShowUntil) {
     static const char* const HINTS[MENU_COUNT] = {"& weather", "turn: volume", "press: mute", "turn: track",
-                                                  "press: open", "press: page", "turn: pose"};
+                                                  "press: open", "press: page", "turn: pose", "turn: win/loss"};
     pillValue(s, MENU_TITLES[menu], HINTS[menu], PILL_EDGE);
     s.pillKind = PK_TITLE;
     return s;
@@ -1473,6 +1829,20 @@ static OverlayState currentOverlay() {
     case MENU_DOG:
       pillValue(s, "Winter", poseLabel(curAnim));
       break;
+    case MENU_SCORE:
+      if (scoreSel == 0) {
+        char big[24], small[24];
+        snprintf(big, sizeof(big), "%u \xE2\x80\x93 %u", score.wins, score.losses);  // en dash
+        scoreLine(small, sizeof(small));
+        pillValue(s, big, small);
+        break;
+      }
+      s.pillKind = PK_SCORE_PICK;
+      if (scoreSel == 1)       pillValue(s, "Win?", "press to log", RING_GOOD);
+      else if (scoreSel == -1) pillValue(s, "Loss?", "press to log", RING_BAD);
+      else if (scoreSel == 2)  pillValue(s, "Undo", !score.histLen ? "nothing yet" : (score.hist & 1) ? "last: win" : "last: loss", PILL_EDGE);
+      else                     pillValue(s, resetArmed ? "Sure?" : "Reset?", resetArmed ? "press again" : "press to clear", RING_WARN);
+      break;
   }
   return s;
 }
@@ -1490,9 +1860,9 @@ static int dotCount(uint8_t mask) {
   for (int i = 0; i < MENU_COUNT; i++) if (mask & (1 << i)) n++;
   return n;
 }
-static int dotIndex(uint8_t mask, uint8_t m) {
+static int dotIndex(uint8_t mask, uint8_t m) {  // m's place among the menus that are on, in swipe order
   int k = 0;
-  for (int i = 0; i < m && i < MENU_COUNT; i++) if (mask & (1 << i)) k++;
+  for (int i = 0; i < orderPos(m); i++) if (mask & (1 << MENU_ORDER[i])) k++;
   return k;
 }
 
@@ -1590,6 +1960,7 @@ void updateOverlay(bool full) {
   OverlayState s = currentOverlay();
   ringAnim.target = constrain(s.ringVal, 0, 100);
   ringAnim.targetCol = s.ringCol;
+  ringAnim.targetTrack = s.ringTrack;
   ringAnim.targetMenu = s.menu;
   if (full || !shown.valid) {
     pillAnim.on = false;
@@ -1605,9 +1976,11 @@ void updateOverlay(bool full) {
     if (!ringAnim.drawn) {  // first time: the ring sweeps in from empty
       ringAnim.val = 0;
       ringAnim.col = s.ringCol;
+      ringAnim.track = s.ringTrack;
       ringAnim.menu = s.menu;
       ringAnim.drawn = true;
     }
+    ringTrack = ringAnim.track;
     ringDraw(ringAnim.val, ringAnim.col);
     drawPill(s);
     return;
@@ -1686,6 +2059,11 @@ void loop() {
     pendingPage[0] = 0;
     closePage();
   }
+  if (steps != 0 && celeb.on) {  // or a win / loss being shown
+    lastEnc += steps * 4;
+    steps = 0;
+    endCelebration();
+  }
   if (steps != 0) {
     lastEnc += steps * 4;
     clearMissed();
@@ -1699,16 +2077,25 @@ void loop() {
           shortcutSel = (int)(((shortcutSel + steps) % shortcutCount + shortcutCount) % shortcutCount);
         launchFlashUntil = 0;
         break;
+      case MENU_SCORE:  // picks what the press will do; stays on the Dial
+        scoreSel = (int8_t)constrain(scoreSel + steps, -2, 2);
+        scoreSelMs = millis();
+        resetArmed = false;
+        popup.until = 0;  // show the pick, not "Undone" or "Turn first"
+        react(ANIM_WAG, 1200);
+        break;
       default:
         react(ANIM_WAG, 1200);
         break;
     }
-    sendRotary((int)steps, enc / 4);
+    if (menu != MENU_SCORE) sendRotary((int)steps, enc / 4);
     hw::tone(6000, 6);
     // No click or buzzer on the CrowPanel: each detent steps a light along its LEDs instead, in
     // the colour of the menu's ring (Winter's, Media's and Page's, which have none, in the accent).
     {
-      const uint16_t c = (menu == MENU_DOG || menu == MENU_MEDIA || menu == MENU_FRIENDS) ? PILL_EDGE : ringAnim.targetCol;
+      uint16_t c = (menu == MENU_DOG || menu == MENU_MEDIA || menu == MENU_FRIENDS) ? PILL_EDGE : ringAnim.targetCol;
+      if (menu == MENU_SCORE)  // the colour of what the press will do
+        c = scoreSel == 1 ? RING_GOOD : scoreSel == -1 ? RING_BAD : scoreSel == 2 ? PILL_EDGE : scoreSel == -2 ? RING_WARN : PILL_TEXT;
       const uint32_t rgb = ((uint32_t)((c >> 11) << 3) << 16) | ((uint32_t)(((c >> 5) & 63) << 2) << 8) | ((c & 31) << 3);
       for (long i = 0; i < labs(steps) && i < 5; i++) hw::ledsTick(steps > 0 ? 1 : -1, rgb, 255);
     }
@@ -1733,8 +2120,10 @@ void loop() {
       }
       pendingPage[0] = 0;
       closePage();
+    } else if (celeb.on) {
+      endCelebration();
     } else {
-      sendButton(isLong ? "long" : "short");
+      if (isLong || menu != MENU_SCORE) sendButton(isLong ? "long" : "short");  // Score's presses stay here
       react(ANIM_WAG, 1600);
       if (!isLong) {
         if (menu == MENU_LAUNCH && shortcutCount > 0) { launchFlashUntil = millis() + 1000; menuShowUntil = 0; dirty = true; }
@@ -1745,6 +2134,7 @@ void loop() {
             showPopup("Paged!", "wanna play?", RING_GOOD, 2500);
           } else showPopup("Pager", "set up in app", PILL_DIM, 2500);
         }
+        if (menu == MENU_SCORE) scorePress();
       }
     }
   }
@@ -1755,6 +2145,8 @@ void loop() {
   if (tp.wasReleased() && pageAlert.on) {  // a tap or swipe over a page dismisses it (seen, not missed)
     pendingPage[0] = 0;
     closePage();
+  } else if (tp.wasReleased() && celeb.on) {
+    endCelebration();
   } else if (tp.wasReleased()) {
     clearMissed();
     int dx = tp.x - tStartX, dy = tp.y - tStartY;
@@ -1767,6 +2159,8 @@ void loop() {
         menuShowUntil = millis() + MENU_POPUP_MS;
         launchFlashUntil = 0;
         popup.until = 0;
+        scoreSel = 0;
+        resetArmed = false;
         hw::tone(4500, 12);
         char msg[24]; snprintf(msg, sizeof(msg), "menu: %s", MENU_NAMES[menu]);
         sendLog("info", msg);
@@ -1848,6 +2242,7 @@ void loop() {
   if (flashing != wasFlashing) { wasFlashing = flashing; dirty = true; }
   bool popping = popupShowing();
   if (popping != wasPopup) { wasPopup = popping; dirty = true; }
+  if (scoreSel && millis() - scoreSelMs > SCORE_IDLE_MS) { scoreSel = 0; resetArmed = false; dirty = true; }
 
   // Pick the pose, then advance the animation on its own frame clock.
   uint32_t now = millis();
@@ -1866,7 +2261,11 @@ void loop() {
   // A page owns the whole screen while it's up. Otherwise: the overlay only when something it shows
   // may have changed (then its animations step on their own clocks), the dog box on its own frames
   // and while it hops.
-  if (pageAlert.on) { updatePageScreen(); return; }
+  if (pageAlert.on) { celeb.on = false; updatePageScreen(); return; }
+  if (celeb.on) {
+    if ((int32_t)(now - celeb.until) < 0) { updateCelebration(); return; }
+    endCelebration();
+  }
   if (dirty) { updateOverlay(false); dirty = false; }
   animateOverlay(now);
   if (swipeStep(now)) newFrame = true;
