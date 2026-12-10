@@ -37,7 +37,7 @@
 #include "net.h"
 #include "ui_fonts.h"
 
-#define FW_VERSION "1.4.7"
+#define FW_VERSION "1.4.8"
 
 constexpr int W = 240, H = 240, CX = 120, CY = 120;
 
@@ -58,6 +58,7 @@ constexpr int PILL_W = 120, PILL_H = 40, PILL_X = CX - PILL_W / 2, PILL_Y = 186;
 // panel.)
 M5Canvas pillSpr;
 M5Canvas dotsSpr;  // the menu dots row, so the sliding indicator never flickers
+M5Canvas rowSpr;   // one row of the Page screen's roster
 
 // ---- companion protocol (matches docs/PROTOCOL.md + FrameCodec.cs) --------------------------
 static const uint8_t SOF0 = 0xA5, SOF1 = 0x5A, PROTO_VERSION = 1;
@@ -177,6 +178,17 @@ struct PageAlert {
   uint32_t nextFrame = 0;
 };
 PageAlert pageAlert;
+uint32_t lastPagedMs = 0;       // when this Dial last sent "wanna play?" (answers to it pop up)
+
+// The Page screen's roster (see net.h): who's online and what they did with the latest page. The
+// knob scrolls it. It replaces Winter on that screen, in a panel over the dog box.
+Roster   roster;
+bool     rosterShown = false;   // the panel is on the panel (the LCD)
+uint32_t rosterRevShown = 0;
+float    rosterPx = 0;          // scroll offset as drawn
+int      rosterTarget = 0;      // scroll offset to ease to
+bool     rosterDirty = false;
+struct RosterCount { int in = 0, out = 0, got = 0, online = 0; bool hostMe = false; };
 
 // Settings kept in flash (the network ones live in NetConfig, see net.h). Saved as one blob and only
 // read back when the stored size matches, so the layout stays byte-identical to older firmware: the
@@ -363,6 +375,16 @@ static void sendRotary(int delta, long pos) {
   snprintf(p, sizeof(p), "{\"src\":\"rotary\",\"delta\":%d,\"pos\":%ld,\"menu\":\"%s\"}", delta, pos, MENU_NAMES[menu]);
   sendStr(MSG_INPUT, p);
 }
+// A page arrived (kind "play") or a friend answered "I'm in" ("ok"): the app plays a chime on the
+// PC, so it's heard from the next room too.
+static void sendPagerEvent(const char* kind, const char* from) {
+  char p[96], who[24];
+  size_t n = 0;
+  for (const char* c = from; *c && n + 1 < sizeof(who); c++) if (*c != '"' && *c != '\\') who[n++] = *c;
+  who[n] = 0;
+  snprintf(p, sizeof(p), "{\"src\":\"pager\",\"kind\":\"%s\",\"from\":\"%s\",\"menu\":\"%s\"}", kind, who, MENU_NAMES[menu]);
+  sendStr(MSG_INPUT, p);
+}
 static void sendButton(const char* action) {
   char p[96];
   if (menu == MENU_LAUNCH)  // the PC opens shortcut #item
@@ -512,6 +534,8 @@ static void closePage() {
   shown.valid = false;  // repaint the whole menu screen
   dirty = true;
 }
+
+static bool pagerReady() { return netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0]; }
 
 // Menus that are switched on, in order. Never empty: an all-off mask means all on.
 static bool menuOn(uint8_t m) { return menuMask & (1 << m); }
@@ -1183,6 +1207,7 @@ static void twinkle(uint32_t now) {
     next = now + 900 + esp_random() % 2200;
   } else {
     dimStar = esp_random() % STAR_COUNT;
+    if (rosterShown && inRosterPanel(STARS[dimStar][0], STARS[dimStar][1])) { dimStar = -1; return; }
     lcd.fillRect(STARS[dimStar][0], STARS[dimStar][1], SCALE, SCALE, STAR_DIM);
     next = now + 250 + esp_random() % 350;
   }
@@ -1267,6 +1292,146 @@ static bool swipeStep(uint32_t now) {
   dogLift = (int)lroundf(sinf(t * PI) * HOP_MAX);
   grassScroll += swipeAnim.dir * 4;
   return true;
+}
+
+// ---- the Page screen's roster ------------------------------------------------------------------
+// A panel over the dog box listing who's online in the group and, for the latest "wanna play?",
+// who sent it, who's in, who's out (not now) and whose Dial it reached. One row per person, composed
+// in a row sprite and pushed clipped to the list area, so scrolling is smooth and flicker-free.
+constexpr int PANEL_X = 40, PANEL_Y = BOX_TOP, PANEL_W = 160, PANEL_H = 136, PANEL_R = 16;
+constexpr int ROSTER_X = 46, ROSTER_Y = 54, ROSTER_W = 148, ROSTER_ROW = 24;
+constexpr int ROSTER_H = 5 * ROSTER_ROW;  // whole rows, so none ever shows cut off at the bottom
+static_assert(PANEL_X <= DOG_X && PANEL_X + PANEL_W >= DOG_X + DOG_W, "the panel must cover the dog");
+static_assert(ROSTER_Y + ROSTER_H <= PANEL_Y + PANEL_H - 4, "the list must stay inside the panel");
+
+// The scene (sky, stars, grass line, ground) inside a rectangle, as drawScene paints it.
+static void drawSceneRect(int x, int y, int w, int h) {
+  auto& lcd = LCD;
+  lcd.startWrite();
+  const int y1 = y + h;
+  auto band = [&](int a, int b, uint16_t c) {
+    a = max(a, y); b = min(b, y1);
+    if (b > a) lcd.fillRect(x, a, w, b - a, c);
+  };
+  band(0, GROUND_Y, SKY);
+  band(GROUND_Y, GROUND_Y + SCALE, GRASS_TOP);
+  band(GROUND_Y + SCALE, H, GROUND);
+  for (auto& st : STARS)
+    if (st[0] >= x && st[0] < x + w && st[1] >= y && st[1] < y1) lcd.fillRect(st[0], st[1], SCALE, SCALE, STAR);
+  lcd.endWrite();
+}
+
+static bool inRosterPanel(int x, int y) {
+  return x >= PANEL_X && x < PANEL_X + PANEL_W && y >= PANEL_Y && y < PANEL_Y + PANEL_H;
+}
+
+static int rosterMaxScroll() { return max(0, roster.count * ROSTER_ROW - ROSTER_H); }
+
+static void composeRosterRow(const RosterPerson& p) {
+  const uint16_t bg = CARD;
+  rowSpr.fillSprite(bg);
+  const int cy = ROSTER_ROW / 2;
+  // The dot: gold = sent the page, green = in, red = not now, a cyan ring = got it, small = no part
+  // in it (green if online).
+  switch (p.state) {
+    case RS_HOST: rowSpr.fillSmoothCircle(10, cy, 5, WIN_GOLD); break;
+    case RS_IN:   rowSpr.fillSmoothCircle(10, cy, 5, RING_GOOD); break;
+    case RS_OUT:  rowSpr.fillSmoothCircle(10, cy, 5, RING_BAD); break;
+    case RS_GOT:  rowSpr.fillSmoothCircle(10, cy, 5, PILL_EDGE); rowSpr.fillSmoothCircle(10, cy, 3, bg); break;
+    default:      rowSpr.fillSmoothCircle(10, cy, 3, p.online ? LINK_ON : LINK_OFF); break;
+  }
+  const char* what;
+  uint16_t whatCol;
+  switch (p.state) {
+    case RS_HOST: what = p.me ? "you paged" : "paged"; whatCol = WIN_GOLD; break;
+    case RS_IN:   what = "in!";      whatCol = RING_GOOD; break;
+    case RS_OUT:  what = "not now";  whatCol = RING_BAD; break;
+    case RS_GOT:  what = "got it";   whatCol = PILL_EDGE; break;
+    default:      what = p.online ? "online" : "away"; whatCol = PILL_DIM; break;
+  }
+  rowSpr.setFont(uiFont(F_LABEL));
+  rowSpr.setTextDatum(middle_right);
+  rowSpr.setTextColor(whatCol);
+  rowSpr.drawString(what, ROSTER_W - 8, cy);
+  const int nameMax = ROSTER_W - 8 - rowSpr.textWidth(what) - 8 - 22;
+  rowSpr.setTextDatum(middle_left);
+  rowSpr.setTextColor(p.online || p.state != RS_NONE ? PILL_TEXT : PILL_DIM);
+  drawFitted(rowSpr, p.me ? "You" : p.name, 22, cy, nameMax, FONTS_LINE, 2);
+}
+
+static void drawRosterRows() {
+  auto& lcd = LCD;
+  const int off = (int)lroundf(rosterPx);
+  lcd.startWrite();
+  lcd.setClipRect(ROSTER_X, ROSTER_Y, ROSTER_W, ROSTER_H);
+  int filledTo = ROSTER_Y;
+  const char* msg = !pagerReady() ? "Pager not set up" : !netSt.pagerUp ? "connecting\xE2\x80\xA6"
+                  : !roster.known ? "pager server too old" : nullptr;
+  if (!msg) {
+    for (int i = 0; i < roster.count; i++) {
+      const int y = ROSTER_Y + i * ROSTER_ROW - off;
+      if (y + ROSTER_ROW <= ROSTER_Y || y >= ROSTER_Y + ROSTER_H) continue;
+      composeRosterRow(roster.people[i]);
+      rowSpr.pushSprite(&lcd, ROSTER_X, y);
+      filledTo = y + ROSTER_ROW;
+    }
+  }
+  if (filledTo < ROSTER_Y + ROSTER_H) lcd.fillRect(ROSTER_X, filledTo, ROSTER_W, ROSTER_Y + ROSTER_H - filledTo, CARD);
+  if (msg) {
+    lcd.setFont(uiFont(F_LABEL));
+    lcd.setTextDatum(middle_center);
+    lcd.setTextColor(PILL_DIM, CARD);
+    lcd.drawString(msg, CX, ROSTER_Y + ROSTER_H / 2);
+  }
+  lcd.clearClipRect();
+  // A thin scroll bar on the right when the list is longer than the panel.
+  constexpr int BAR_X = PANEL_X + PANEL_W - 5, BAR_Y = ROSTER_Y + 6, BAR_H = ROSTER_H - 12;
+  lcd.fillRect(BAR_X, BAR_Y, 2, BAR_H, CARD);
+  const int total = roster.count * ROSTER_ROW;
+  if (!msg && total > ROSTER_H) {
+    const int th = max(10, BAR_H * ROSTER_H / total);
+    const int ty = BAR_Y + (BAR_H - th) * off / max(1, rosterMaxScroll());
+    lcd.fillRect(BAR_X, BAR_Y, 2, BAR_H, rgb(40, 58, 48));
+    lcd.fillRect(BAR_X, ty, 2, th, PILL_LABEL);
+  }
+  lcd.endWrite();
+}
+
+static void showRosterPanel() {
+  LCD.fillSmoothRoundRect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, PANEL_R, CARD);
+  rosterShown = true;
+  rosterRevShown = roster.rev;
+  rosterTarget = min(rosterTarget, rosterMaxScroll());
+  rosterPx = rosterTarget;
+  drawRosterRows();
+}
+static void hideRosterPanel() {
+  if (!rosterShown) return;
+  rosterShown = false;
+  drawSceneRect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
+  drawDogBox();
+}
+static void rosterScroll(long steps) {
+  rosterTarget = constrain(rosterTarget + (int)steps * ROSTER_ROW, 0, rosterMaxScroll());
+}
+// Every loop on the Page screen: redraw when the roster changed, ease the scroll.
+static void rosterStep(uint32_t now) {
+  static uint32_t next = 0;
+  if (!rosterShown || (int32_t)(now - next) < 0) return;
+  next = now + ANIM_FRAME_MS;
+  rosterTarget = min(rosterTarget, rosterMaxScroll());
+  bool redraw = rosterDirty || roster.rev != rosterRevShown;
+  if (fabsf(rosterPx - rosterTarget) > 0.5f) {
+    rosterPx += (rosterTarget - rosterPx) * 0.35f;
+    redraw = true;
+  } else if (rosterPx != rosterTarget) {
+    rosterPx = rosterTarget;
+    redraw = true;
+  }
+  if (!redraw) return;
+  rosterDirty = false;
+  rosterRevShown = roster.rev;
+  drawRosterRows();
 }
 
 // Boot: Winter wags while the ring sweeps round, then the menu screen takes over.
@@ -1596,6 +1761,18 @@ static void updateCelebration() {
   lcd.endWrite();
 }
 
+// Turning the knob, swiping, tapping or a long press over a "wanna play?" page answers "not now"
+// (the sender's roster shows it); over an "I'm in" it just closes it.
+static void dismissPage() {
+  if (pageAlert.on && pageAlert.play) {
+    netSendPage("no");
+    sendLog("info", "pager: answered not now");
+    showPopup("Not now", "they'll know", PILL_DIM, 2000);
+  }
+  pendingPage[0] = 0;
+  closePage();
+}
+
 // ---- score -----------------------------------------------------------------------------------
 static void saveScore() { prefs.putBytes("score", &score, sizeof(ScoreTally)); }
 static void scoreLog(const char* what) {
@@ -1687,6 +1864,20 @@ static const char* poseLabel(DogAnimId a) {
   }
 }
 
+// The roster, counted (not counting this Dial): answered in / out, reached by the page, online.
+static RosterCount rosterCount() {
+  RosterCount k;
+  for (int i = 0; i < roster.count; i++) {
+    const RosterPerson& p = roster.people[i];
+    if (p.me) { k.hostMe = p.state == RS_HOST; continue; }
+    if (p.state == RS_IN) k.in++;
+    if (p.state == RS_OUT) k.out++;
+    if (p.state == RS_IN || p.state == RS_OUT || p.state == RS_GOT) k.got++;
+    if (p.online) k.online++;
+  }
+  return k;
+}
+
 // The Score card's second line: a streak, the share won, or how to start.
 static int scoreStreak(bool& won) {
   won = score.hist & 1;
@@ -1737,6 +1928,13 @@ static OverlayState currentOverlay() {
     case MENU_LAUNCH:
       s.ringVal = shortcutCount > 0 ? (shortcutSel + 1) * 100 / shortcutCount : -1;
       s.ringCol = RING_LAUNCH;
+      break;
+    case MENU_FRIENDS:  // of those the latest page reached, the share that's in
+      if (pagerReady() && roster.known && roster.page) {
+        const RosterCount k = rosterCount();
+        s.ringVal = k.got ? k.in * 100 / k.got : 0;
+        s.ringCol = RING_GOOD;
+      }
       break;
     case MENU_SCORE:  // the share of games won, green, over the losses in red
       if (score.wins + score.losses) {
@@ -1822,9 +2020,25 @@ static OverlayState currentOverlay() {
       }
       break;
     case MENU_FRIENDS:
-      if (netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0])
-        pillValue(s, "Page", "press: wanna play?");
-      else pillStatus(s, "set up in app");
+      if (!pagerReady()) pillStatus(s, "set up in app");
+      else if (!netSt.pagerUp || !roster.known) pillValue(s, "Page", netSt.pagerUp ? "press: wanna play?" : "connecting\xE2\x80\xA6");
+      else {
+        RosterCount k = rosterCount();
+        char big[24], small[24];
+        if (roster.page) {
+          if (k.out) snprintf(big, sizeof(big), "%d in \xC2\xB7 %d out", k.in, k.out);
+          else if (k.in) snprintf(big, sizeof(big), "%d in", k.in);
+          else strlcpy(big, k.hostMe ? "Paged" : "Page", sizeof(big));
+          const int age = roster.age + (int)((millis() - roster.at) / 1000);
+          if (age < 60) snprintf(small, sizeof(small), "%d got it \xC2\xB7 just now", k.got);
+          else snprintf(small, sizeof(small), "%d got it \xC2\xB7 %dm ago", k.got, age / 60);
+        } else {
+          strlcpy(big, "Page", sizeof(big));
+          if (k.online) snprintf(small, sizeof(small), "%d online", k.online);
+          else strlcpy(small, "nobody else on", sizeof(small));
+        }
+        pillValue(s, big, small);
+      }
       break;
     case MENU_DOG:
       pillValue(s, "Winter", poseLabel(curAnim));
@@ -1967,6 +2181,8 @@ void updateOverlay(bool full) {
     shown = s;
     drawScene();
     drawDogBox();
+    rosterShown = false;
+    if (s.menu == MENU_FRIENDS) showRosterPanel();  // in place of Winter
     drawDot(s);
     dotsAnim.target = dotIndex(s.menuMask, s.menu);
     dotsAnim.pos = dotsAnim.target;
@@ -1991,6 +2207,10 @@ void updateOverlay(bool full) {
   const bool cardChanged = s.fillCol != shown.fillCol || s.pillLines != shown.pillLines ||
                            s.bigCol != shown.bigCol || s.pillKind != shown.pillKind ||
                            strcmp(s.big, shown.big) != 0 || strcmp(s.small, shown.small) != 0;
+  if (s.menu != shown.menu) {
+    if (s.menu == MENU_FRIENDS) showRosterPanel();
+    else hideRosterPanel();
+  }
   if (s.menu != shown.menu) startSlide(shown, swipeAnim.dir, 0);       // to the next menu's card
   else if (s.pillKind != shown.pillKind) startSlide(shown, 0, 1);      // new content rises in
   shown = s;
@@ -2002,6 +2222,7 @@ static void animateOverlay(uint32_t now) {
   ringStep(now);
   dotsStep(now);
   pillStep(now);
+  rosterStep(now);
   twinkle(now);
 }
 
@@ -2025,6 +2246,8 @@ void setup() {
   pillSpr.createSprite(PILL_W, PILL_H);
   dotsSpr.setColorDepth(16);
   dotsSpr.createSprite(DOTS_W, DOTS_H);
+  rowSpr.setColorDepth(16);
+  rowSpr.createSprite(ROSTER_W, ROSTER_ROW);
   for (size_t i = 0; i < sizeof(DOG_PALETTE) / sizeof(DOG_PALETTE[0]) && i < 256; i++)
     dogPal[i] = swap16(DOG_PALETTE[i]);
   fontsBegin();
@@ -2053,11 +2276,10 @@ void loop() {
   // Knob -> rotary event (net detents since last report).
   long enc = hw::encoderRead();
   long steps = (enc - lastEnc) / 4;  // one detent = 4 counts
-  if (steps != 0 && pageAlert.on) {  // turning the knob over a page dismisses it (seen, not missed)
+  if (steps != 0 && pageAlert.on) {  // turning the knob over a page: "not now"
     lastEnc += steps * 4;
     steps = 0;
-    pendingPage[0] = 0;
-    closePage();
+    dismissPage();
   }
   if (steps != 0 && celeb.on) {  // or a win / loss being shown
     lastEnc += steps * 4;
@@ -2077,6 +2299,9 @@ void loop() {
           shortcutSel = (int)(((shortcutSel + steps) % shortcutCount + shortcutCount) % shortcutCount);
         launchFlashUntil = 0;
         break;
+      case MENU_FRIENDS:  // scrolls the roster; stays on the Dial
+        rosterScroll(steps);
+        break;
       case MENU_SCORE:  // picks what the press will do; stays on the Dial
         scoreSel = (int8_t)constrain(scoreSel + steps, -2, 2);
         scoreSelMs = millis();
@@ -2088,7 +2313,7 @@ void loop() {
         react(ANIM_WAG, 1200);
         break;
     }
-    if (menu != MENU_SCORE) sendRotary((int)steps, enc / 4);
+    if (menu != MENU_SCORE && menu != MENU_FRIENDS) sendRotary((int)steps, enc / 4);
     hw::tone(6000, 6);
     // No click or buzzer on the CrowPanel: each detent steps a light along its LEDs instead, in
     // the colour of the menu's ring (Winter's, Media's and Page's, which have none, in the accent).
@@ -2111,15 +2336,15 @@ void loop() {
     clearMissed();
     bool isLong = (millis() - btnDownMs) >= 600;
     hw::tone(3200, 20);
-    if (pageAlert.on) {  // press answers a "wanna play?" page; a long press just dismisses it
+    if (pageAlert.on) {  // press answers a "wanna play?" page "I'm in"; a long press, "not now"
       if (pageAlert.play && !isLong) {
         netSendPage("ok");
         sendLog("info", "pager: answered I'm in");
         showPopup("Sent", "you're in!", RING_GOOD, 2500);
         react(ANIM_WAG, 2500);
-      }
-      pendingPage[0] = 0;
-      closePage();
+        pendingPage[0] = 0;
+        closePage();
+      } else dismissPage();
     } else if (celeb.on) {
       endCelebration();
     } else {
@@ -2128,8 +2353,10 @@ void loop() {
       if (!isLong) {
         if (menu == MENU_LAUNCH && shortcutCount > 0) { launchFlashUntil = millis() + 1000; menuShowUntil = 0; dirty = true; }
         if (menu == MENU_FRIENDS) {
-          if (netCfg.pagerOn && netCfg.pagerUrl[0] && netCfg.group[0] && netCfg.ssid[0]) {
+          if (pagerReady()) {
             netSendPage("play");
+            lastPagedMs = millis();
+            rosterTarget = 0;  // back to the top, where the answers will come in
             sendLog("info", "pager: sent wanna play");
             showPopup("Paged!", "wanna play?", RING_GOOD, 2500);
           } else showPopup("Pager", "set up in app", PILL_DIM, 2500);
@@ -2142,9 +2369,8 @@ void loop() {
   // Touch -> tap (the dog wags; the tap goes to the PC) or a left/right swipe (next / previous menu).
   auto tp = hw::touch();
   if (tp.wasPressed()) { tStartX = tp.x; tStartY = tp.y; }
-  if (tp.wasReleased() && pageAlert.on) {  // a tap or swipe over a page dismisses it (seen, not missed)
-    pendingPage[0] = 0;
-    closePage();
+  if (tp.wasReleased() && pageAlert.on) {  // a tap or swipe over a page: "not now"
+    dismissPage();
   } else if (tp.wasReleased() && celeb.on) {
     endCelebration();
   } else if (tp.wasReleased()) {
@@ -2181,8 +2407,11 @@ void loop() {
     snprintf(msg, sizeof(msg), "pager: %s from %s, %d s old%s", page.kind, page.from, page.age,
              stale ? " (too old, ignored)" : quiet ? " (quiet hours)" : "");
     sendLog("info", msg);
-    const bool play = strcmp(page.kind, "ok") != 0;
-    if (!stale && !play && pageAlert.on && pageAlert.play) {
+    const bool play = strcmp(page.kind, "play") == 0, no = strcmp(page.kind, "no") == 0;
+    if (no) {
+      // "Not now" only pops up for whoever sent the page; everyone's roster shows it.
+      if (!stale && lastPagedMs && millis() - lastPagedMs < 15UL * 60 * 1000) showPopup(page.from, "not now", RING_BAD, 2500);
+    } else if (!stale && !play && pageAlert.on && pageAlert.play) {
       // Someone answered while an invite is still up here: leave the invite on screen.
     } else if (!stale) {
       if (play) {
@@ -2191,9 +2420,26 @@ void loop() {
       }
       showPage(page.from, play);
       notifyTone(play ? 1800 : 2600, 250);
+      sendPagerEvent(play ? "play" : "ok", page.from);  // the PC chimes too
       lastInputMs = millis();
     }
   }
+  // The roster, from the network side, ten times a second.
+  static uint32_t nextRoster = 0;
+  if ((int32_t)(millis() - nextRoster) >= 0) {
+    nextRoster = millis() + 100;
+    const uint32_t was = roster.rev;
+    netGetRoster(roster);
+    if (roster.rev != was) {
+      dirty = true;
+      const RosterCount k = rosterCount();
+      char msg[96];
+      snprintf(msg, sizeof(msg), "pager: roster %d people, page %d: %d in, %d out, %d got it, %d online",
+               roster.count, roster.page, k.in, k.out, k.got, k.online);
+      sendLog("info", msg);
+    }
+  }
+
   // The page's 30 s on screen ran out (or something replaced it) without an answer.
   if (pageAlert.on && (int32_t)(millis() - pageAlert.until) >= 0) closePage();
   if (pendingPage[0] && !(pageAlert.on && pageAlert.play)) pageMissed();
@@ -2204,7 +2450,9 @@ void loop() {
   static uint32_t nextSlow = 0;
   if ((int32_t)(millis() - nextSlow) >= 0) {
     nextSlow = millis() + 500;
+    const bool wasUp = netSt.pagerUp;
     netGetStatus(netSt);
+    if (netSt.pagerUp != wasUp) rosterDirty = true;  // the roster panel's "connecting..."
     sendStatus(false);
     netAllowOta(!pcAlive() && !fwActive && millis() - lastInputMs > 5UL * 60 * 1000);
     ledsApplyLevel();  // quiet hours dim the LEDs
@@ -2269,5 +2517,5 @@ void loop() {
   if (dirty) { updateOverlay(false); dirty = false; }
   animateOverlay(now);
   if (swipeStep(now)) newFrame = true;
-  if (newFrame) drawDogBox();
+  if (newFrame && !rosterShown) drawDogBox();
 }

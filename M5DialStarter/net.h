@@ -35,12 +35,30 @@ struct NetStatus {
   int       otaProgress = -1;         // 0-100 while installing over Wi-Fi, -1 otherwise
 };
 
-struct Page { char from[24]; char kind[8]; int age; };  // kind: "play" (wanna play?) or "ok" (I'm in); age in s
+// kind: "play" (wanna play?), "ok" (I'm in) or "no" (not now); age in s.
+struct Page { int id; char from[24]; char kind[8]; int age; };
+
+// Who's around in the group, from the relay with every poll: everyone online, plus everyone the
+// latest "wanna play?" (of the last 15 minutes) involved, and what they did with it.
+enum RosterState : uint8_t { RS_NONE, RS_HOST, RS_IN, RS_OUT, RS_GOT };
+struct RosterPerson { char name[16]; RosterState state; bool online; bool me; };
+constexpr int ROSTER_MAX = 16;
+struct Roster {
+  uint32_t rev = 0;           // bumped on every change, so the UI can tell
+  bool     known = false;     // a roster has arrived (the relay is new enough)
+  int      page = 0;          // the page's id, 0 = no recent page
+  int      age = 0;           // its age in s, when the roster arrived
+  uint32_t at = 0;            // millis() then
+  int      count = 0;
+  RosterPerson people[ROSTER_MAX];
+};
 
 void netBegin(const char* fwVersion, const char* deviceId);
 void netSetConfig(const NetConfig& c);
 void netGetStatus(NetStatus& out);
 bool netPopPage(Page& out);           // incoming pages from friends, oldest first
-void netSendPage(const char* kind);   // queued; sent on the next pager round (a few seconds)
+void netSendPage(const char* kind);   // queued; sent on the next pager round (a few seconds).
+                                      // "ok" / "no" answer the last "play" page received
+void netGetRoster(Roster& out);
 void netAllowOta(bool allow);         // the UI says when installing an update won't interrupt anyone
 const char* weatherText(int code);    // short words for a WMO weather code

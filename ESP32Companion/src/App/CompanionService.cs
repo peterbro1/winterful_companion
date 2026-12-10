@@ -230,8 +230,31 @@ public sealed class CompanionService : IDisposable
 
     private void OnInput(InputMessage input)
     {
+        if (string.Equals(input.Src, "pager", StringComparison.OrdinalIgnoreCase))
+        {
+            OnPage(input);
+            return;
+        }
         Log?.Invoke($"[input] {input.Src} {input.Action ?? input.Delta?.ToString() ?? ""} {input.Dir ?? ""}".Trim());
         Router.Handle(input);
+    }
+
+    /// <summary>A page reached the Dial: chime on the PC too (not in quiet hours), so it's heard from
+    /// the next room.</summary>
+    private void OnPage(InputMessage page)
+    {
+        var kind = page.Kind == "ok" ? "ok" : "play";
+        bool quiet = InQuietHours(DateTime.Now.Hour);
+        Log?.Invoke($"[pager] {(kind == "ok" ? "I'm in" : "wanna play?")} from {page.From}" +
+                    (!Config.Pager.Sound ? " (sound off)" : quiet ? " (quiet hours)" : ""));
+        if (Config.Pager.Sound && !quiet) PagerChime.Play(kind);
+    }
+
+    private bool InQuietHours(int hour)
+    {
+        var q = Config.QuietHours;
+        if (!q.Enabled || q.From == q.To) return false;
+        return q.From < q.To ? hour >= q.From && hour < q.To : hour >= q.From || hour < q.To;
     }
 
     private readonly object _statsLock = new();

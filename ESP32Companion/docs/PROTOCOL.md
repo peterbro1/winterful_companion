@@ -68,6 +68,7 @@ Unknown/absent JSON fields are tolerated (missing values decode to null/0).
 // touchscreen
 { "src":"touch", "action":"tap", "x":120, "y":64, "menu":"dog" }
 { "src":"touch", "action":"swipe", "dir":"left" }   // "left" | "right" | "up" | "down" (fw < 1.2 only)
+{ "src":"pager", "kind":"play", "from":"Alex", "menu":"clock" }  // fw ≥ 1.4.8: a page reached the Dial ("play") or a friend answered "I'm in" ("ok"); the app chimes
 ```
 
 The app maps these to canonical events (`RotaryClockwise`, `ButtonShort`, `TouchSwipeLeft`, …)
@@ -81,7 +82,8 @@ Every input carries the current `menu`. The app first looks for a binding scoped
 the unscoped bindings. In `launch` the device scrolls the shortcut list itself (names from `Menu`)
 and the press sends `item`; the `LaunchShortcut` action opens `Shortcuts[item]`. The device uses
 `Media.title`/`playing` for the Media menu. The `score` menu (fw ≥ 1.4.7, a win/loss tally kept on
-the device) sends no knob turns or short presses; a long press is still sent. Strings are ASCII on screen: `\uXXXX` outside ASCII shows as a close stand-in or `?`.
+the device) sends no knob turns or short presses; a long press is still sent. From fw 1.4.8 the
+`friends` (Page) menu's knob scrolls the roster on the device and isn't sent either. Strings are ASCII on screen: `\uXXXX` outside ASCII shows as a close stand-in or `?`.
 
 ## Firmware 1.4 additions
 

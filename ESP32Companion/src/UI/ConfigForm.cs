@@ -35,6 +35,7 @@ public sealed class ConfigForm : Form
 
     // Pager
     private readonly CheckBox _pagerOn = new() { Text = "Pager on", AutoSize = true };
+    private readonly CheckBox _pagerSound = new() { Text = "Chime on this PC when a friend pages (not in quiet hours)", AutoSize = true };
     private readonly TextBox _pagerUrl = Field();
     private readonly TextBox _group = Field();
     private readonly TextBox _name = Field();
@@ -155,6 +156,10 @@ public sealed class ConfigForm : Form
         t.Hint("Press the knob on the Dial's Page screen to send \"wanna play?\" to everyone with the same group " +
                "code. Pages go through your pager server (PagerServer in the project, behind a Cloudflare tunnel).");
         t.Add(_pagerOn);
+        var sound = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
+        sound.Controls.Add(_pagerSound);
+        sound.Controls.Add(Button("Play it", (_, _) => ESP32Companion.Controls.PagerChime.Play("play")));
+        t.Add(sound);
         t.Row("Server address", _pagerUrl, Button("Test", async (_, _) => await TestPagerServer()));
         t.Add(_pagerTest);
         t.Row("Group code", _group,
@@ -231,6 +236,7 @@ public sealed class ConfigForm : Form
         _units.SelectedIndex = string.Equals(c.Integrations.Weather.Units, "fahrenheit", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
 
         _pagerOn.Checked = c.Pager.Enabled;
+        _pagerSound.Checked = c.Pager.Sound;
         _pagerUrl.Text = c.Pager.ServerUrl;
         _group.Text = c.Pager.Group;
         _name.Text = c.Pager.Name;
@@ -274,6 +280,7 @@ public sealed class ConfigForm : Form
         c.Integrations.Weather.Units = _units.SelectedIndex == 1 ? "fahrenheit" : "celsius";
 
         c.Pager.Enabled = _pagerOn.Checked;
+        c.Pager.Sound = _pagerSound.Checked;
         c.Pager.ServerUrl = _pagerUrl.Text.Trim().TrimEnd('/');
         c.Pager.Group = _group.Text.Trim().ToLowerInvariant();
         c.Pager.Name = _name.Text.Trim();

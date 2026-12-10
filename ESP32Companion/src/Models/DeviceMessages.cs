@@ -67,8 +67,14 @@ public sealed class HelloMessage
 /// <summary>A normalized input event from the device.</summary>
 public sealed class InputMessage
 {
-    /// <summary>"rotary" | "button" | "touch".</summary>
+    /// <summary>"rotary" | "button" | "touch" | "pager" (fw ≥ 1.4.8: a page arrived, play the chime).</summary>
     public string Src { get; set; } = "";
+
+    // pager
+    /// <summary>pager: "play" (a friend paged "wanna play?") | "ok" (a friend answered "I'm in").</summary>
+    public string? Kind { get; set; }
+    /// <summary>pager: who it's from.</summary>
+    public string? From { get; set; }
 
     // rotary
     public int? Delta { get; set; }

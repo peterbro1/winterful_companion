@@ -46,13 +46,19 @@ Swipe left or right to switch menus; turn the knob and press it to use one.
 | Mic | mic level | mute the mic ("MIC OFF" shows in every menu) |
 | Media | next / previous track | play / pause |
 | Launch | pick a shortcut | open it |
-| Page | — | page your group "wanna play?" |
+| Page | scroll who's online | page your group "wanna play?" |
 | Score | pick win / loss | log it |
 | Winter | change pose | Winter wags |
 
 Hold the button to open the app's Settings; tap the screen and the dog wags. Switch screens you
 don't use off in Settings → Winter & Dial. A page from a friend takes over the whole screen whatever
-menu is up: press to answer "I'm in", swipe to dismiss.
+menu is up: press to answer "I'm in"; swipe, tap or turn the knob for "not now". The PC chimes
+too (Settings → Pager), so you hear it from the next room.
+
+The **Page** screen lists your group instead of showing Winter: everyone online, and for the
+latest page (15 minutes) who sent it (gold), who's in (green), who said not now (red) and whose
+dial it reached but who hasn't answered (a cyan ring). Turn the knob to scroll. The card sums it
+up ("2 in · 1 out", "4 got it · 2m ago"). The list needs the pager server from 1.4.8 or later.
 
 **Score** keeps tonight's wins and losses on the dial itself: turn one click right and press to log
 a win, one click left for a loss. A win gets a "VICTORY!" screen with confetti (and a rainbow on the

@@ -13,6 +13,8 @@ static NetStatus sharedSt;
 static Page      inbox[4];
 static int       inboxCount = 0;
 static char      outKind[8] = "";
+static Roster    sharedRoster;
+static int       lastPlayId = 0;  // the last "play" page received, which an answer refers to
 static volatile bool otaAllowed = false;
 
 static char fwVersion[16] = "";
@@ -68,6 +70,15 @@ static bool jsonNum(const String& s, const char* key, int from, float& out) {
   if (*p == 'n' || *p == '"') return false;
   out = atof(p);
   return true;
+}
+
+static void urlEncodeInto(String& dst, const char* src) {
+  static const char HEXDIGITS[] = "0123456789ABCDEF";
+  for (; *src; src++) {
+    const uint8_t c = *src;
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') dst += (char)c;
+    else { dst += '%'; dst += HEXDIGITS[c >> 4]; dst += HEXDIGITS[c & 15]; }
+  }
 }
 
 static void jsonEscapeInto(String& dst, const char* src) {
@@ -170,6 +181,47 @@ static void installOta() {
   sharedSt.otaProgress = -1;
 }
 
+// "roster":{"page":17,"age":40,"people":[{"n":"Alex","on":1,"s":"host","me":1},...]}, before `end`.
+static void forgetRoster() {  // the relay sent none (it's older than 1.4.8), or it changed
+  if (!sharedRoster.known) return;
+  const uint32_t rev = sharedRoster.rev + 1;
+  sharedRoster = Roster();
+  sharedRoster.rev = rev;
+}
+
+static void parseRoster(const String& body, int end) {
+  const int at = body.indexOf("\"roster\"");
+  if (at < 0 || (end >= 0 && at > end)) { Guard g; forgetRoster(); return; }
+  Roster r;
+  memset(r.people, 0, sizeof(r.people));  // compared byte for byte below
+  float num;
+  r.known = true;
+  r.page = jsonNum(body, "page", at, num) ? (int)num : 0;
+  r.age = jsonNum(body, "age", at, num) ? (int)num : 0;
+  r.at = millis();
+  for (int i = body.indexOf("{\"n\"", at); i >= 0 && (end < 0 || i < end) && r.count < ROSTER_MAX;
+       i = body.indexOf("{\"n\"", i + 1)) {
+    const int close = body.indexOf('}', i);
+    if (close < 0) break;
+    RosterPerson& p = r.people[r.count];
+    if (jsonStr(body, "n", i, p.name, sizeof(p.name)) < 0) break;
+    char st[8] = "";
+    jsonStr(body, "s", i, st, sizeof(st));
+    p.state = !strcmp(st, "host") ? RS_HOST : !strcmp(st, "in") ? RS_IN : !strcmp(st, "out") ? RS_OUT
+            : !strcmp(st, "got") ? RS_GOT : RS_NONE;
+    const int on = body.indexOf("\"on\":1", i);
+    p.online = on >= 0 && on < close;
+    const int me = body.indexOf("\"me\":1", i);
+    p.me = me >= 0 && me < close;
+    r.count++;
+  }
+  Guard g;
+  const bool same = sharedRoster.known && sharedRoster.page == r.page && sharedRoster.count == r.count &&
+                    !memcmp(sharedRoster.people, r.people, sizeof(RosterPerson) * r.count);
+  r.rev = sharedRoster.rev + (same ? 0 : 1);
+  sharedRoster = r;
+}
+
 // One pager round: send a queued page, then wait (up to ~8 s, server-side) for new ones.
 static int pagerSince = -1;
 
@@ -186,27 +238,35 @@ static void pagerRound(const NetConfig& c) {
     post += deviceId;
     post += "\",\"kind\":\"";
     post += kind;
-    post += "\"}";
+    post += "\"";
+    if (strcmp(kind, "play") != 0) { post += ",\"re\":"; post += lastPlayId; }
+    post += "}";
     httpRequest(String(c.pagerUrl) + "/api/page", post.c_str(), body, 8000);
   }
 
+  // v=2: the roster comes back too. Straight after sending, don't wait: show what happened at once.
   String url = String(c.pagerUrl) + "/api/poll?group=" + c.group + "&since=" + pagerSince +
-               "&dev=" + deviceId + "&wait=8";
+               "&dev=" + deviceId + "&wait=" + (kind[0] ? "0" : "8") + "&v=2&name=";
+  urlEncodeInto(url, c.name[0] ? c.name : "A friend");
   int code = httpRequest(url, nullptr, body, 15000);
   { Guard g; sharedSt.pagerUp = code == 200; }
   if (code != 200) { vTaskDelay(pdMS_TO_TICKS(10000)); return; }
 
   float last;
   if (jsonNum(body, "last", 0, last)) pagerSince = (int)last;
-  for (int i = body.indexOf("\"pages\""); i >= 0;) {
+  const int pagesAt = body.indexOf("\"pages\"");
+  parseRoster(body, pagesAt);
+  for (int i = pagesAt; i >= 0;) {
     Page p;
+    float num;
     int at = jsonStr(body, "from", i, p.from, sizeof(p.from));
     if (at < 0) break;
     if (jsonStr(body, "kind", i, p.kind, sizeof(p.kind)) < 0) break;
-    float age;
-    p.age = jsonNum(body, "age", at, age) ? (int)age : 0;  // "age" follows "from" within the same page
+    p.age = jsonNum(body, "age", at, num) ? (int)num : 0;  // "age" follows "from" within the same page
+    p.id = jsonNum(body, "id", i, num) ? (int)num : 0;     // "id" comes first
     i = at;
     Guard g;
+    if (strcmp(p.kind, "play") == 0) lastPlayId = p.id;
     if (inboxCount == 4) { memmove(inbox, inbox + 1, sizeof(Page) * 3); inboxCount = 3; }
     inbox[inboxCount++] = p;
   }
@@ -232,7 +292,11 @@ static void netTask(void*) {
       Guard g;
       if (cfgChanged) {
         if (strcmp(c.ssid, sharedCfg.ssid) || strcmp(c.pass, sharedCfg.pass)) changed = true;
-        if (strcmp(c.group, sharedCfg.group) || strcmp(c.pagerUrl, sharedCfg.pagerUrl)) pagerSince = -1;
+        if (strcmp(c.group, sharedCfg.group) || strcmp(c.pagerUrl, sharedCfg.pagerUrl)) {
+          pagerSince = -1;
+          lastPlayId = 0;
+          forgetRoster();  // another group or relay: the old list means nothing there
+        }
         if (c.lat != sharedCfg.lat || c.lon != sharedCfg.lon || c.fahrenheit != sharedCfg.fahrenheit ||
             c.weatherOn != sharedCfg.weatherOn) nextWeather = millis();
         if (strcmp(c.otaUrl, sharedCfg.otaUrl)) nextOta = millis() + 30000;
@@ -302,6 +366,7 @@ void netSetConfig(const NetConfig& c) { Guard g; sharedCfg = c; cfgChanged = tru
 void netGetStatus(NetStatus& out)     { Guard g; out = sharedSt; }
 void netSendPage(const char* kind)    { Guard g; strlcpy(outKind, kind, sizeof(outKind)); }
 void netAllowOta(bool allow)          { otaAllowed = allow; }
+void netGetRoster(Roster& out)        { Guard g; out = sharedRoster; }
 
 bool netPopPage(Page& out) {
   Guard g;

@@ -449,6 +449,8 @@ public sealed class WifiConfig
 public sealed class PagerConfig
 {
     public bool Enabled { get; set; } = true;
+    /// <summary>Chime on this PC when a page (or an "I'm in") reaches the Dial; not in quiet hours.</summary>
+    public bool Sound { get; set; } = true;
     /// <summary>Shared by your group of friends: give everyone the same code. It is the group's secret.
     /// Empty = keep the code saved on the Dial.</summary>
     public string Group { get; set; } = "";

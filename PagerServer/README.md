@@ -57,3 +57,8 @@ to `PAGER_GROUPS`). The Dials also need Wi-Fi set in Settings → Wifi.
 
 See the docstring at the top of `pager_server.py`. Pages are kept in memory only (last 50 per
 group, one hour); restarting the server drops them.
+
+Each Dial's poll also says who it is, so the server knows who's online (polled in the last 40 s),
+whose Dial the latest page reached, and who answered "I'm in" or "not now". Dials from 1.4.8 show
+that as a list on their Page screen. Older Dials keep working as before (they don't get the "not
+now" answers or the list); update the server first, then the Dials.

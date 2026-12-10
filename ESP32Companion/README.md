@@ -83,7 +83,7 @@ Swipe left/right on the Dial to switch menus. Out of the box:
 | Mic     | mic level             | mute / unmute the mic   |
 | Media   | next / previous track | play / pause            |
 | Launch  | pick a shortcut       | open it on the PC       |
-| Page    | —                     | page your group         |
+| Page    | scroll the roster (on the Dial) | page your group |
 | Score   | pick win / loss / undo / reset | do it (on the Dial; not sent) |
 | Winter  | change Winter's pose  | Winter wags             |
 
@@ -103,7 +103,9 @@ All in Settings; the app sends them to the Dial when it connects (and whenever y
   Cloudflare tunnel), a **Group** code (share the same code with your friends; it's the group's
   secret) and the **Name** they see. The Dial saves all three; any left empty here aren't sent,
   so the Dial keeps the ones it was set up with (handy for setting one up before giving it away).
-- **QuietHours** — hours when the Dial doesn't beep for pages (they still show on screen).
+  **Sound** (on by default) chimes on the PC when a page or an "I'm in" reaches the Dial.
+- **QuietHours** — hours when the Dial doesn't beep, and the PC doesn't chime, for pages (they
+  still show on screen).
 - **Leds** (Winter & Dial → LEDs) — the CrowPanel's five RGB LEDs on/off and their brightness
   (1-100 %); sent as `ledOn` / `ledBright`. The M5 Dial has no LEDs and ignores them.
 - **Updates** — release builds already know the repository they came from; **GitHubRepo**
