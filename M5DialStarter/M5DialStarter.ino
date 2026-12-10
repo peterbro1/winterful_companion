@@ -1373,6 +1373,7 @@ static void drawRosterRows() {
       if (y + ROSTER_ROW <= ROSTER_Y || y >= ROSTER_Y + ROSTER_H) continue;
       composeRosterRow(roster.people[i]);
       rowSpr.pushSprite(&lcd, ROSTER_X, y);
+      lcd.waitDMA();  // the push runs in the background: let it finish before the next row reuses the buffer
       filledTo = y + ROSTER_ROW;
     }
   }
